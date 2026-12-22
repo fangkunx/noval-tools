@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Configuration;
  */
 @Configuration
 public class ProviderBeanConfig {
-
+/*
     @Bean
     public GatewayProvider openAIProvider(ProviderConfig config, ProviderRequestLogger requestLogger) {
         ProviderConfig.ProviderSettings settings = config.getProvider("openai");
@@ -90,5 +90,15 @@ public class ProviderBeanConfig {
             settings.setBaseUrl("https://apikl.ai");
         }
         return new KlImageProvider(settings, requestLogger);
+    }*/
+
+    @Bean
+    public GatewayProvider arkProvider(ProviderConfig config, ProviderRequestLogger requestLogger) {
+        ProviderConfig.ProviderSettings settings = config.getProvider("ark");
+        if (settings == null) {
+            settings = new ProviderConfig.ProviderSettings();
+            settings.setBaseUrl("https://ark.cn-beijing.volces.com/api/plan");
+        }
+        return new ArkProvider(settings, requestLogger);
     }
 }

@@ -51,9 +51,10 @@ public class ModelService {
      */
     public boolean supportsCapability(String modelId, Capability capability) {
         for (GatewayProvider provider : routerService.getAllProviders()) {
+            // supportsModel 内部负责 "平台/模型ID" 前缀解析，这里不再做裸 ID 二次比对
             if (provider.supportsModel(modelId)) {
                 for (ModelSpec model : provider.getSupportedModels()) {
-                    if (model.getId().equals(modelId) && model.supportsCapability(capability)) {
+                    if (model.supportsCapability(capability)) {
                         return true;
                     }
                 }

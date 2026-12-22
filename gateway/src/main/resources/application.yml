@@ -49,6 +49,9 @@ gateway:
     lk888:
       api-key: ${LK888_API_KEY:sk-}
       base-url: https://api.lk888.ai
+    ark:
+      api-key: ${ARK_API_KEY:}
+      base-url: https://ark.cn-beijing.volces.com/api/plan
   # Qiniu Cloud OSS configuration
   qiniu:
     access-key: ${QINIU_ACCESS_KEY:}

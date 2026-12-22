@@ -11,7 +11,8 @@ public enum ProviderType {
     LK888,
     GRSATI,
     KL_CHAT,
-    KL_IMAGE;
+    KL_IMAGE,
+    ARK;
 
     public static ProviderType from(String name) {
         if (name == null) {

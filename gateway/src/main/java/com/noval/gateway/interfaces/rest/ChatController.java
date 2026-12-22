@@ -50,6 +50,7 @@ import java.util.concurrent.Executors;
         "- **Claude**: claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5\n" +
         "- **Google Gemini**: gemini-2.0-flash, gemini-1.5-pro, gemini-1.5-flash\n" +
         "- **DeepSeek**: deepseek-chat\n" +
+        "- **火山方舟 Ark**: ARK/deepseek-v4-flash, ARK/deepseek-v4.1-flash, ARK/deepseek-v4-pro（也兼容不带 ARK/ 前缀的裸模型 ID）\n" +
         "- **Grsai (代理)**: gpt-4o, gpt-4o-mini, claude-sonnet-5-5, gemini-2.0-flash\n\n" +
         "**Grsai API 文档:** https://qmy27nhsd9.apifox.cn/")
 public class ChatController {

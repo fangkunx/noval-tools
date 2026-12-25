@@ -1,5 +1,6 @@
 package com.noval.gateway.infrastructure.provider;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.noval.gateway.domain.spi.GatewayProvider;
 import com.noval.gateway.infrastructure.config.ProviderConfig;
 import com.noval.gateway.infrastructure.logging.ProviderRequestLogger;
@@ -100,5 +101,19 @@ public class ProviderBeanConfig {
             settings.setBaseUrl("https://ark.cn-beijing.volces.com/api/plan");
         }
         return new ArkProvider(settings, requestLogger);
+    }
+
+    @Bean
+    public GatewayProvider openCodeProvider(ProviderConfig config,
+                                            ProviderRequestLogger requestLogger,
+                                            ObjectMapper objectMapper) {
+        ProviderConfig.ProviderSettings settings = config.getProvider("opencode");
+        if (settings == null) {
+            settings = new ProviderConfig.ProviderSettings();
+        }
+        if (settings.getBaseUrl() == null || settings.getBaseUrl().isEmpty()) {
+            settings.setBaseUrl("http://127.0.0.1:4444");
+        }
+        return new OpenCodeProvider(settings, requestLogger, objectMapper);
     }
 }

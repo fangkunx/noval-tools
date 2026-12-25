@@ -52,6 +52,13 @@ gateway:
     ark:
       api-key: ${ARK_API_KEY:}
       base-url: https://ark.cn-beijing.volces.com/api/plan
+    opencode:
+      base-url: ${OPENCODE_BASE_URL:http://127.0.0.1:4444}
+      password: ${OPENCODE_PASSWORD:}
+      variant: ${OPENCODE_VARIANT:max}
+      connect-timeout-ms: ${OPENCODE_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${OPENCODE_READ_TIMEOUT_MS:300000}
+      model-refresh-ms: ${OPENCODE_MODEL_REFRESH_MS:300000}
   # Qiniu Cloud OSS configuration
   qiniu:
     access-key: ${QINIU_ACCESS_KEY:}

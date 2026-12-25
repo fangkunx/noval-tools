@@ -26,7 +26,8 @@ import java.util.stream.Collectors;
         "- **Google Gemini**: gemini-2.0-flash, gemini-1.5-pro, gemini-1.5-flash\n" +
         "- **DeepSeek**: deepseek-chat\n" +
         "- **LK888**: tt-image-2.5, tt-image-2.6, banana-2.1, gk-image-2.0\n" +
-        "- **Grsai**: nano-banana 系列图像生成模型，以及通过代理的 chat 模型\n\n" +
+        "- **Grsai**: nano-banana 系列图像生成模型，以及通过代理的 chat 模型\n" +
+        "- **OpenCode (本地)**: OPENCODE/*（本机 opencode serve 的免费 chat 模型，动态发现 + 静态兜底）\n\n" +
         "使用 `?capability=IMAGE_GEN` 可按能力过滤模型。")
 public class ModelController {
 

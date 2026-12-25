@@ -19,3 +19,4 @@ Thumbs.db
 target/
 build/
 *.class
+/prompt-logs/

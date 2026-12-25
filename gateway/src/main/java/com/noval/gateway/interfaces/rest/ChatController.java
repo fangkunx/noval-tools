@@ -51,7 +51,8 @@ import java.util.concurrent.Executors;
         "- **Google Gemini**: gemini-2.0-flash, gemini-1.5-pro, gemini-1.5-flash\n" +
         "- **DeepSeek**: deepseek-chat\n" +
         "- **火山方舟 Ark**: ARK/deepseek-v4-flash, ARK/deepseek-v4.1-flash, ARK/deepseek-v4-pro（也兼容不带 ARK/ 前缀的裸模型 ID）\n" +
-        "- **Grsai (代理)**: gpt-4o, gpt-4o-mini, claude-sonnet-5-5, gemini-2.0-flash\n\n" +
+        "- **Grsai (代理)**: gpt-4o, gpt-4o-mini, claude-sonnet-5-5, gemini-2.0-flash\n" +
+        "- **OpenCode (本地)**: OPENCODE/<模型ID>，如 OPENCODE/deepseek-v4.1-flash-free（兼容 opencode/ 前缀与裸模型 ID；仅纯文本）\n\n" +
         "**Grsai API 文档:** https://qmy27nhsd9.apifox.cn/")
 public class ChatController {
 
@@ -75,7 +76,8 @@ public class ChatController {
                     "- gpt-4o, gpt-4o-mini, gpt-4-turbo (OpenAI)\n" +
                     "- claude-opus-5-5, claude-sonnet-5-5, claude-haiku-5-5 (Anthropic)\n" +
                     "- gemini-2.0-flash, gemini-1.5-pro, gemini-1.5-flash (Google)\n" +
-                    "- deepseek-chat (DeepSeek)\n\n" +
+                    "- deepseek-chat (DeepSeek)\n" +
+                    "- OPENCODE/<模型ID> (OpenCode 本地，纯文本)\n\n" +
                     "通过 Grsai 代理也可访问这些模型。",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
                     content = @Content(
@@ -164,8 +166,8 @@ public class ChatController {
                         },
                         error -> {
                             try {
-                                emitter.send(SseEmitter.event().data(
-                                        "data: {\"error\": \"" + error.getMessage() + "\"}\n\n"));
+                                String errorData = "{\"error\":\"" + escapeJson(error.getMessage()) + "\"}";
+                                emitter.send(SseEmitter.event().data(errorData));
                                 emitter.complete();
                             } catch (Exception e) {
                                 emitter.completeWithError(e);
@@ -173,7 +175,7 @@ public class ChatController {
                         },
                         () -> {
                             try {
-                                emitter.send(SseEmitter.event().data("data: [DONE]\n\n"));
+                                emitter.send(SseEmitter.event().data("[DONE]"));
                                 emitter.complete();
                             } catch (Exception e) {
                                 emitter.completeWithError(e);

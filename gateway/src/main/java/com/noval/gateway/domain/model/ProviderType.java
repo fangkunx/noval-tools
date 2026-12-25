@@ -12,7 +12,8 @@ public enum ProviderType {
     GRSATI,
     KL_CHAT,
     KL_IMAGE,
-    ARK;
+    ARK,
+    OPENCODE;
 
     public static ProviderType from(String name) {
         if (name == null) {

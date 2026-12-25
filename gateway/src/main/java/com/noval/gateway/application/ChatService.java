@@ -70,14 +70,20 @@ public class ChatService {
             log.debug("Stream with provider: {}, model: {}",
                     resolution.getProvider().getProviderType(), resolution.getModelName());
 
+            final boolean[] failed = {false};
             resolution.getProvider().chatStream(
                     command,
                     resolution.getModelName(),
                     onChunk,
-                    onError
+                    error -> {
+                        failed[0] = true;
+                        onError.accept(error);
+                    }
             );
 
-            onComplete.run();
+            if (!failed[0]) {
+                onComplete.run();
+            }
         } catch (Exception e) {
             log.error("Provider {} threw exception", resolution.getProvider().getProviderType(), e);
             onError.accept(e);

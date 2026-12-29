@@ -82,11 +82,6 @@ public class KlChatProvider implements GatewayProvider {
     }
 
     @Override
-    public boolean supportsModel(String modelId) {
-        return MODELS.stream().anyMatch(m -> m.getId().equals(modelId));
-    }
-
-    @Override
     public ChatResult chat(ChatCommand command, String modelName) {
         TraceContext.setModel(modelName);
         long startTime = System.currentTimeMillis();

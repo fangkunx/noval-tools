@@ -39,7 +39,6 @@ public class OpenCodeProvider implements GatewayProvider {
 
     private static final Logger log = LoggerFactory.getLogger(OpenCodeProvider.class);
     private static final String PROVIDER_NAME = "OPENCODE";
-    private static final String PROVIDER_PREFIX = "OPENCODE";
     private static final String IMAGE_UNSUPPORTED_ERROR =
             "OpenCode provider does not support image content (CHAT only)";
 
@@ -76,18 +75,12 @@ public class OpenCodeProvider implements GatewayProvider {
     }
 
     @Override
-    public boolean supportsModel(String modelId) {
-        String bareId = parseBareModelId(modelId);
-        return bareId != null && catalog.containsModel(bareId);
-    }
-
-    @Override
     public ChatResult chat(ChatCommand command, String modelName) {
         TraceContext.setModel(modelName);
         long startTime = System.currentTimeMillis();
         LangSmithRun run = requestLogger.logChatRequestStart(PROVIDER_NAME, modelName, command);
 
-        String upstreamModel = parseBareModelId(modelName);
+        String upstreamModel = resolveBareModelId(modelName);
         if (upstreamModel == null) {
             String error = "Unsupported OPENCODE model: " + modelName;
             requestLogger.logChatRequestError(PROVIDER_NAME, modelName, 0, error, run);
@@ -150,25 +143,6 @@ public class OpenCodeProvider implements GatewayProvider {
     }
 
     // --- Package-private helpers (also covered by unit tests) ---
-
-    /**
-     * Accepts OPENCODE/<id>, opencode/<id> (case-insensitive provider prefix), and bare <id>.
-     * Returns the bare OpenCode model id, or null for other provider prefixes / empty ids.
-     */
-    static String parseBareModelId(String modelId) {
-        if (modelId == null || modelId.isEmpty()) {
-            return null;
-        }
-        int slash = modelId.indexOf('/');
-        if (slash < 0) {
-            return modelId;
-        }
-        if (!PROVIDER_PREFIX.equalsIgnoreCase(modelId.substring(0, slash))) {
-            return null;
-        }
-        String bareId = modelId.substring(slash + 1);
-        return bareId.isEmpty() ? null : bareId;
-    }
 
     static boolean containsImage(ChatCommand command) {
         if (command == null || command.getMessages() == null) {

@@ -33,9 +33,9 @@ import java.util.function.Consumer;
  * - deepseek-v4-pro：推理模型，思维链通过 reasoning_content 返回，本网关不透出
  * 能力：CHAT（实测不支持视觉，image_url 不会被模型识别）
  *
- * 模型标识匹配规则（supportsModel，完全匹配）：
- * - 推荐格式 "平台/模型ID"，如 ARK/deepseek-v4.1-flash：按 "/" 分割，平台段必须为 ARK，
- *   模型段必须与 MODELS 中某个 id 完全一致
+ * 模型标识匹配规则（沿用 {@link GatewayProvider} 的统一实现）：
+ * - 推荐格式 "平台/模型ID" 或 "平台:模型ID"，如 ARK/deepseek-v4.1-flash：平台段须为 ARK
+ *   （大小写不敏感），模型段须与 MODELS 中某个 id 完全一致
  * - 兼容裸模型 ID（如 deepseek-v4.1-flash），不带前缀时直接与 MODELS 比对
  * - 平台段不是 ARK（如 OPENAI/xxx）、模型段为空或目录中不存在均判定为不支持
  * - 发往方舟上游的请求体会剥除 "ARK/" 前缀，body.model 只保留套餐目录内的裸 ID
@@ -84,12 +84,6 @@ public class ArkProvider implements GatewayProvider {
     }
 
     @Override
-    public boolean supportsModel(String modelId) {
-        String bareId = parseBareModelId(modelId);
-        return bareId != null && MODELS.stream().anyMatch(m -> m.getId().equals(bareId));
-    }
-
-    @Override
     public ChatResult chat(ChatCommand command, String modelName) {
         TraceContext.setModel(modelName);
         long startTime = System.currentTimeMillis();
@@ -97,7 +91,7 @@ public class ArkProvider implements GatewayProvider {
         LangSmithRun run = requestLogger.logChatRequestStart(PROVIDER_NAME, modelName, command);
 
         // 剥除 "ARK/" 平台前缀，上游只接受套餐目录内的裸模型 ID
-        String upstreamModel = parseBareModelId(modelName);
+        String upstreamModel = resolveBareModelId(modelName);
         if (upstreamModel == null) {
             String error = "Unsupported ARK model: " + modelName;
             requestLogger.logChatRequestError(PROVIDER_NAME, modelName, 0, error, run);
@@ -139,7 +133,7 @@ public class ArkProvider implements GatewayProvider {
         LangSmithRun run = requestLogger.logChatRequestStart(PROVIDER_NAME, modelName, command);
 
         // 剥除 "ARK/" 平台前缀，上游只接受套餐目录内的裸模型 ID
-        String upstreamModel = parseBareModelId(modelName);
+        String upstreamModel = resolveBareModelId(modelName);
         if (upstreamModel == null) {
             String error = "Unsupported ARK model: " + modelName;
             requestLogger.logChatRequestError(PROVIDER_NAME, modelName, 0, error, run);
@@ -202,27 +196,6 @@ public class ArkProvider implements GatewayProvider {
     }
 
     // --- Private helpers ---
-
-    /**
-     * 解析 "平台/模型ID" 形式的模型标识（如 ARK/deepseek-v4.1-flash）。
-     * - 不含 "/"：视为裸模型 ID，原样返回（向后兼容）
-     * - 含 "/"：平台段必须与 PROVIDER_NAME 完全一致（大小写敏感），返回 "/" 后的模型段
-     * - 入参为空、平台段不是 ARK 或模型段为空时返回 null
-     */
-    private String parseBareModelId(String modelId) {
-        if (modelId == null || modelId.isEmpty()) {
-            return null;
-        }
-        int slash = modelId.indexOf('/');
-        if (slash < 0) {
-            return modelId;
-        }
-        if (!PROVIDER_NAME.equals(modelId.substring(0, slash))) {
-            return null;
-        }
-        String bareId = modelId.substring(slash + 1);
-        return bareId.isEmpty() ? null : bareId;
-    }
 
     private String getBaseUrl() {
         String baseUrl = settings.getBaseUrl();

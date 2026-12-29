@@ -43,7 +43,8 @@ public class RouterService {
         if (modelHint != null && !modelHint.isEmpty()) {
             for (GatewayProvider provider : providers) {
                 if (provider.supportsModel(modelHint)) {
-                    return new ProviderResolution(provider, modelHint);
+                    // 统一剥除 "平台/模型ID"、"平台:模型ID" 前缀，下游 Provider 只处理裸模型 ID
+                    return new ProviderResolution(provider, provider.resolveBareModelId(modelHint));
                 }
             }
             // No provider found for this model - throw exception, no fallback

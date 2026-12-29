@@ -68,11 +68,6 @@ public class OpenAIProvider implements GatewayProvider {
     }
 
     @Override
-    public boolean supportsModel(String modelId) {
-        return MODELS.stream().anyMatch(m -> m.getId().equals(modelId));
-    }
-
-    @Override
     public ChatResult chat(ChatCommand command, String modelName) {
         TraceContext.setModel(modelName);
         long startTime = System.currentTimeMillis();
@@ -167,7 +162,7 @@ public class OpenAIProvider implements GatewayProvider {
 
         try {
             ObjectNode body = mapper.createObjectNode();
-            body.put("model", command.getModel() != null ? command.getModel() : "dall-e-3");
+            body.put("model", resolveBareImageModel(command.getModel(), modelName, "dall-e-3"));
             body.put("prompt", command.getPrompt());
             body.put("n", command.getN() != null ? command.getN() : 1);
             body.put("size", command.getSize() != null ? command.getSize() : "1024x1024");

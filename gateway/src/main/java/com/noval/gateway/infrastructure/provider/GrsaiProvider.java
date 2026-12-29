@@ -103,9 +103,13 @@ public class GrsaiProvider implements GatewayProvider {
         return EnumSet.of(Capability.CHAT, Capability.VISION, Capability.IMAGE_GEN);
     }
 
+    /**
+     * 平台前缀同时接受厂商实际名称 GRSAI 与枚举名 GRSATI，例如
+     * "GRSAI/nano-banana-2" 与 "GRSATI/nano-banana-2" 等价。
+     */
     @Override
-    public boolean supportsModel(String modelId) {
-        return MODELS.stream().anyMatch(m -> m.getId().equals(modelId));
+    public Set<String> getModelPlatformNames() {
+        return Collections.unmodifiableSet(new LinkedHashSet<>(Arrays.asList(PROVIDER_NAME, ProviderType.GRSATI.name())));
     }
 
     @Override
@@ -203,9 +207,9 @@ public class GrsaiProvider implements GatewayProvider {
         try {
             ObjectNode body = mapper.createObjectNode();
 
-            // Determine model: use command model if specified, otherwise use provided modelName, or default
-            String model = command.getModel() != null ? command.getModel() :
-                          (modelName != null ? modelName : "nano-banana-2");
+            // Determine model: use command model if specified, otherwise use provided modelName, or default.
+            // 两者都可能带 "平台/模型ID"、"平台:模型ID" 前缀，这里统一剥除后再发上游。
+            String model = resolveBareImageModel(command.getModel(), modelName, "nano-banana-2");
             body.put("model", model);
             body.put("prompt", command.getPrompt());
 

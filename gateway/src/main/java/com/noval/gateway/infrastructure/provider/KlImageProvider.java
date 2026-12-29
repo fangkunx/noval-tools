@@ -95,11 +95,6 @@ public class KlImageProvider implements GatewayProvider {
     }
 
     @Override
-    public boolean supportsModel(String modelId) {
-        return MODELS.stream().anyMatch(m -> m.getId().equals(modelId));
-    }
-
-    @Override
     public ChatResult chat(ChatCommand command, String modelName) {
         return ChatResult.builder().error("KL Image provider does not support chat. Use KL Chat provider.").build();
     }
@@ -120,8 +115,7 @@ public class KlImageProvider implements GatewayProvider {
         try {
             ObjectNode body = mapper.createObjectNode();
 
-            String model = command.getModel() != null ? command.getModel() :
-                          (modelName != null ? modelName : "dall-e-3");
+            String model = resolveBareImageModel(command.getModel(), modelName, "dall-e-3");
             body.put("model", model);
             body.put("prompt", command.getPrompt());
 
@@ -192,8 +186,7 @@ public class KlImageProvider implements GatewayProvider {
         try {
             ObjectNode body = mapper.createObjectNode();
 
-            String model = command.getModel() != null ? command.getModel() :
-                          (modelName != null ? modelName : "gpt-image-1");
+            String model = resolveBareImageModel(command.getModel(), modelName, "gpt-image-1");
             body.put("model", model);
             body.put("prompt", command.getPrompt());
             body.put("image", command.getImage());

@@ -37,6 +37,21 @@ gateway:
     deepseek:
       api-key: ${DEEPSEEK_API_KEY:}
       base-url: https://api.deepseek.com
+      # 模型清单；删除 models 段落则使用 DeepSeekProvider 内置默认清单。
+      # capabilities 取值: CHAT / VISION / IMAGE_GEN / IMAGE_EDIT / IMAGE_COMPOSE，缺省为 CHAT
+      models:
+        - id: deepseek-chat
+          name: DeepSeek Chat
+          capabilities: [CHAT, VISION]
+        - id: deepseek-flash
+          name: DeepSeek Chat
+          capabilities: [CHAT, VISION]
+        - id: deepseek-pro
+          name: DeepSeek Chat
+          capabilities: [CHAT, VISION]
+        - id: deepseek-reasoner
+          name: DeepSeek Reasoner
+          capabilities: [CHAT]
     grsai:
       api-key: ${GRSAI_API_KEY:}
       base-url: https://grsaiapi.com

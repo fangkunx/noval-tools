@@ -48,16 +48,13 @@ public class ModelService {
 
     /**
      * Check if a model exists and supports a capability.
+     * findModel 内部负责 "平台/模型ID"、"平台:模型ID" 前缀解析，只比对该模型自身的 capabilities。
      */
     public boolean supportsCapability(String modelId, Capability capability) {
         for (GatewayProvider provider : routerService.getAllProviders()) {
-            // supportsModel 内部负责 "平台/模型ID" 前缀解析，这里不再做裸 ID 二次比对
-            if (provider.supportsModel(modelId)) {
-                for (ModelSpec model : provider.getSupportedModels()) {
-                    if (model.supportsCapability(capability)) {
-                        return true;
-                    }
-                }
+            ModelSpec model = provider.findModel(modelId);
+            if (model != null && model.supportsCapability(capability)) {
+                return true;
             }
         }
         return false;

@@ -23,13 +23,17 @@ import java.util.function.Consumer;
  * DeepSeek is compatible with OpenAI Chat Completions API.
  * Supports: CHAT, VISION
  * Note: DeepSeek does not support IMAGE_GEN natively.
+ *
+ * <p>模型清单可通过 application.yml 的 {@code gateway.providers.deepseek.models} 配置；
+ * 未配置时使用内置默认清单（见 {@link #DEFAULT_MODELS}）。</p>
  */
 public class DeepSeekProvider implements GatewayProvider {
 
     private static final Logger log = LoggerFactory.getLogger(DeepSeekProvider.class);
     private static final String PROVIDER_NAME = "DEEPSEEK";
+    private static final String MODELS_CONFIG_KEY = "gateway.providers.deepseek.models";
 
-    private static final List<ModelSpec> MODELS = Collections.unmodifiableList(Arrays.asList(
+    private static final List<ModelSpec> DEFAULT_MODELS = Collections.unmodifiableList(Arrays.asList(
             new ModelSpec("deepseek-chat", "DeepSeek Chat", ProviderType.DEEPSEEK,
                     EnumSet.of(Capability.CHAT, Capability.VISION)),
             new ModelSpec("deepseek-flash", "DeepSeek Chat", ProviderType.DEEPSEEK,
@@ -44,12 +48,14 @@ public class DeepSeekProvider implements GatewayProvider {
     private final RestTemplate restTemplate;
     private final ObjectMapper mapper;
     private final ProviderRequestLogger requestLogger;
+    private final List<ModelSpec> models;
 
     public DeepSeekProvider(ProviderConfig.ProviderSettings settings, ProviderRequestLogger requestLogger) {
         this.settings = settings;
         this.restTemplate = new RestTemplate();
         this.mapper = new ObjectMapper();
         this.requestLogger = requestLogger;
+        this.models = resolveModels(settings);
     }
 
     @Override
@@ -59,17 +65,19 @@ public class DeepSeekProvider implements GatewayProvider {
 
     @Override
     public List<ModelSpec> getSupportedModels() {
-        return MODELS;
+        return models;
     }
 
+    /**
+     * 能力集合取配置中所有模型的并集，避免声明了清单却没有对应能力。
+     */
     @Override
     public Set<Capability> getSupportedCapabilities() {
-        return EnumSet.of(Capability.CHAT, Capability.VISION);
-    }
-
-    @Override
-    public boolean supportsModel(String modelId) {
-        return MODELS.stream().anyMatch(m -> m.getId().equals(modelId));
+        EnumSet<Capability> capabilities = EnumSet.noneOf(Capability.class);
+        for (ModelSpec model : models) {
+            capabilities.addAll(model.getCapabilities());
+        }
+        return capabilities.isEmpty() ? EnumSet.of(Capability.CHAT) : capabilities;
     }
 
     @Override
@@ -167,6 +175,53 @@ public class DeepSeekProvider implements GatewayProvider {
     }
 
     // --- Private helpers ---
+
+    /**
+     * 读取 yml 中的模型清单；未配置时回退到内置默认清单。
+     * 配置非法（id 为空、id 重复、capabilities 取值未知）时在启动阶段直接失败，避免运行期才暴露。
+     */
+    private static List<ModelSpec> resolveModels(ProviderConfig.ProviderSettings settings) {
+        List<ProviderConfig.ModelSettings> configured = settings != null ? settings.getModels() : null;
+        if (configured == null || configured.isEmpty()) {
+            return DEFAULT_MODELS;
+        }
+
+        List<ModelSpec> resolved = new ArrayList<>();
+        Set<String> seenIds = new HashSet<>();
+        for (ProviderConfig.ModelSettings model : configured) {
+            if (model == null) {
+                continue;
+            }
+            String id = model.getId() != null ? model.getId().trim() : "";
+            if (id.isEmpty()) {
+                throw new IllegalStateException(MODELS_CONFIG_KEY + "[].id must not be blank");
+            }
+            if (!seenIds.add(id)) {
+                throw new IllegalStateException("Duplicate deepseek model id in " + MODELS_CONFIG_KEY + ": " + id);
+            }
+            String name = model.getName() != null && !model.getName().trim().isEmpty()
+                    ? model.getName().trim() : id;
+            resolved.add(new ModelSpec(id, name, ProviderType.DEEPSEEK, resolveCapabilities(id, model)));
+        }
+        return resolved.isEmpty() ? DEFAULT_MODELS : Collections.unmodifiableList(resolved);
+    }
+
+    private static Set<Capability> resolveCapabilities(String modelId, ProviderConfig.ModelSettings model) {
+        List<String> names = model.getCapabilities();
+        if (names == null || names.isEmpty()) {
+            return EnumSet.of(Capability.CHAT);
+        }
+        EnumSet<Capability> capabilities = EnumSet.noneOf(Capability.class);
+        for (String name : names) {
+            try {
+                capabilities.add(Capability.from(name != null ? name.trim() : null));
+            } catch (IllegalArgumentException e) {
+                throw new IllegalStateException("Unknown capability '" + name + "' for deepseek model '"
+                        + modelId + "' in " + MODELS_CONFIG_KEY, e);
+            }
+        }
+        return capabilities;
+    }
 
     private ObjectNode buildChatRequestBody(ChatCommand command, String modelName) {
         ObjectNode body = mapper.createObjectNode();

@@ -50,17 +50,24 @@ class OpenCodeProviderTest {
     }
 
     @Test
-    void parseBareModelId_acceptsPrefixVariantsAndBareId() {
-        assertEquals("deepseek-v4.1-flash-free", OpenCodeProvider.parseBareModelId("OPENCODE/deepseek-v4.1-flash-free"));
-        assertEquals("deepseek-v4.1-flash-free", OpenCodeProvider.parseBareModelId("opencode/deepseek-v4.1-flash-free"));
-        assertEquals("deepseek-v4.1-flash-free", OpenCodeProvider.parseBareModelId("OpenCode/deepseek-v4.1-flash-free"));
-        assertEquals("deepseek-v4.1-flash-free", OpenCodeProvider.parseBareModelId("deepseek-v4.1-flash-free"));
+    void resolveBareModelId_acceptsPrefixVariantsAndBareId() {
+        // 前缀解析由 GatewayProvider 默认方法统一提供，这里只构造 Provider 实例
+        ProviderConfig.ProviderSettings settings = new ProviderConfig.ProviderSettings();
+        settings.setBaseUrl("http://127.0.0.1:1");
+        OpenCodeProvider provider = new OpenCodeProvider(
+                settings, new ProviderRequestLogger(MAPPER, false, false), MAPPER);
 
-        assertNull(OpenCodeProvider.parseBareModelId("OPENAI/deepseek-v4.1-flash-free"));
-        assertNull(OpenCodeProvider.parseBareModelId("ARK/deepseek-v4.1-flash"));
-        assertNull(OpenCodeProvider.parseBareModelId("OPENCODE/"));
-        assertNull(OpenCodeProvider.parseBareModelId(""));
-        assertNull(OpenCodeProvider.parseBareModelId(null));
+        assertEquals("deepseek-v4.1-flash-free", provider.resolveBareModelId("OPENCODE/deepseek-v4.1-flash-free"));
+        assertEquals("deepseek-v4.1-flash-free", provider.resolveBareModelId("opencode/deepseek-v4.1-flash-free"));
+        assertEquals("deepseek-v4.1-flash-free", provider.resolveBareModelId("OpenCode/deepseek-v4.1-flash-free"));
+        assertEquals("deepseek-v4.1-flash-free", provider.resolveBareModelId("OPENCODE:deepseek-v4.1-flash-free"));
+        assertEquals("deepseek-v4.1-flash-free", provider.resolveBareModelId("deepseek-v4.1-flash-free"));
+
+        assertNull(provider.resolveBareModelId("OPENAI/deepseek-v4.1-flash-free"));
+        assertNull(provider.resolveBareModelId("ARK/deepseek-v4.1-flash"));
+        assertNull(provider.resolveBareModelId("OPENCODE/"));
+        assertNull(provider.resolveBareModelId(""));
+        assertNull(provider.resolveBareModelId(null));
     }
 
     @Test

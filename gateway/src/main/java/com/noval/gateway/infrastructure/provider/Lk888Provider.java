@@ -66,11 +66,6 @@ public class Lk888Provider implements GatewayProvider {
     }
 
     @Override
-    public boolean supportsModel(String modelId) {
-        return MODELS.stream().anyMatch(m -> m.getId().equals(modelId));
-    }
-
-    @Override
     public ChatResult chat(ChatCommand command, String modelName) {
         return ChatResult.builder()
                 .error("LK888 does not support chat")
@@ -90,7 +85,7 @@ public class Lk888Provider implements GatewayProvider {
 
         try {
             ObjectNode body = mapper.createObjectNode();
-            body.put("model", defaultIfEmpty(modelName, "tt-image-2.5"));
+            body.put("model", defaultIfEmpty(resolveBareModelId(modelName), "tt-image-2.5"));
             body.put("prompt", command.getPrompt());
 
             // LK888 API 参数
@@ -242,7 +237,7 @@ public class Lk888Provider implements GatewayProvider {
 
         try {
             ObjectNode body = mapper.createObjectNode();
-            body.put("model", defaultIfEmpty(command.getModel(), "tt-image-2.5"));
+            body.put("model", defaultIfEmpty(resolveBareModelId(command.getModel()), "tt-image-2.5"));
             body.put("prompt", command.getPrompt());
             body.put("aspect_ratio", defaultIfEmpty(command.getAspectRatio(), "3:4"));
             body.put("resolution", defaultIfEmpty(command.getResolution(), "2K"));

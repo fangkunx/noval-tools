@@ -16,6 +16,7 @@ import com.noval.workbench.domain.model.PresetType;
 import com.noval.workbench.domain.repository.ComicSettingRepository;
 import com.noval.workbench.domain.repository.NovelRepository;
 import com.noval.workbench.domain.repository.PresetRepository;
+import com.noval.workbench.infrastructure.storage.CloudImageStorage;
 import com.noval.workbench.infrastructure.storage.LocalImageStorage;
 import com.noval.workbench.interfaces.rest.dto.PresetImageRequest;
 import com.noval.workbench.interfaces.rest.dto.PresetImageSelectRequest;
@@ -27,6 +28,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
@@ -85,6 +87,7 @@ public class PresetService {
     private final ChatService chatService;
     private final ImageGenService imageGenService;
     private final LocalImageStorage localImageStorage;
+    private final CloudImageStorage cloudImageStorage;
 
     public PresetService(PresetRepository presetRepository,
                          NovelRepository novelRepository,
@@ -92,7 +95,8 @@ public class PresetService {
                          GatewayModelCatalogService modelCatalogService,
                          ChatService chatService,
                          ImageGenService imageGenService,
-                         LocalImageStorage localImageStorage) {
+                         LocalImageStorage localImageStorage,
+                         CloudImageStorage cloudImageStorage) {
         this.presetRepository = presetRepository;
         this.novelRepository = novelRepository;
         this.comicSettingRepository = comicSettingRepository;
@@ -100,6 +104,7 @@ public class PresetService {
         this.chatService = chatService;
         this.imageGenService = imageGenService;
         this.localImageStorage = localImageStorage;
+        this.cloudImageStorage = cloudImageStorage;
     }
 
     public Optional<Preset> getByNovelId(Long novelId) {
@@ -356,6 +361,74 @@ public class PresetService {
     }
 
     /**
+     * 将小说预设中每个条目的当前主图（imageUrl）上传到云盘（默认七牛云），
+     * 并把 imageUrl 以及 imageUrls 中同一张图的链接替换为云盘路径。
+     */
+    public Preset uploadPresetImagesToCloud(Long novelId) {
+        if (novelId == null) {
+            throw new IllegalArgumentException("缺少小说 ID");
+        }
+        novelRepository.findById(novelId)
+                .orElseThrow(() -> new NoSuchElementException("小说不存在: " + novelId));
+        Preset preset = presetRepository.findByNovelId(novelId)
+                .orElseThrow(() -> new NoSuchElementException("预设不存在: " + novelId));
+        if (!cloudImageStorage.isConfigured()) {
+            throw new IllegalStateException("七牛云未配置，请设置 gateway.qiniu.access-key / secret-key / bucket / domain");
+        }
+
+        Map<String, String> uploadedCache = new HashMap<>();
+        List<PresetItem> characters = uploadItemImages(preset.getCharacters(), uploadedCache);
+        List<PresetItem> scenes = uploadItemImages(preset.getScenes(), uploadedCache);
+        List<PresetItem> props = uploadItemImages(preset.getProps(), uploadedCache);
+        Preset updated = new Preset.Builder()
+                .id(preset.getId())
+                .novelId(preset.getNovelId())
+                .plotSummary(preset.getPlotSummary())
+                .plotPromptTemplate(preset.getPlotPromptTemplate())
+                .characterPromptTemplate(preset.getCharacterPromptTemplate())
+                .scenePromptTemplate(preset.getScenePromptTemplate())
+                .propPromptTemplate(preset.getPropPromptTemplate())
+                .characters(characters)
+                .scenes(scenes)
+                .props(props)
+                .build();
+        return presetRepository.save(updated);
+    }
+
+    private List<PresetItem> uploadItemImages(List<PresetItem> items, Map<String, String> uploadedCache) {
+        List<PresetItem> result = new ArrayList<>();
+        if (items == null) {
+            return result;
+        }
+        for (PresetItem item : items) {
+            if (item == null) {
+                result.add(null);
+                continue;
+            }
+            String oldMain = item.getImageUrl() == null ? "" : item.getImageUrl().trim();
+            if (oldMain.isEmpty()) {
+                result.add(item);
+                continue;
+            }
+            // 仅上传当前 imageUrl 对应的图片，imageUrls 中的其他图片保持不变
+            String newMain = uploadCloudUrl(oldMain, uploadedCache);
+            result.add(new PresetItem(item.getName(), item.getDescription(), item.getType(),
+                    newMain, item.getImageUrls()));
+        }
+        return result;
+    }
+
+    private String uploadCloudUrl(String url, Map<String, String> uploadedCache) {
+        String cached = uploadedCache.get(url);
+        if (cached != null) {
+            return cached;
+        }
+        String cloudUrl = cloudImageStorage.upload(url);
+        uploadedCache.put(url, cloudUrl);
+        return cloudUrl;
+    }
+
+    /**
      * 手动切换预设条目的主图（imageUrl），候选图来自该条目的 imageUrls。
      */
     public PresetItem selectPresetImage(PresetImageSelectRequest request) {
@@ -423,8 +496,12 @@ public class PresetService {
             if (!item.getImageUrls().contains(imageUrl) && !Objects.equals(item.getImageUrl(), imageUrl)) {
                 throw new IllegalArgumentException("该图片不属于当前预设: " + imageUrl);
             }
+            List<String> urls = new ArrayList<>(item.getImageUrls());
+            if (!urls.contains(imageUrl)) {
+                urls.add(imageUrl);
+            }
             result.add(new PresetItem(item.getName(), item.getDescription(),
-                    item.getType() != null ? item.getType() : type, imageUrl, item.getImageUrls()));
+                    item.getType() != null ? item.getType() : type, imageUrl, urls));
         }
         return result;
     }

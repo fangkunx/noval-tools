@@ -151,6 +151,9 @@
 .preset-edit-field input,.preset-edit-field textarea,.preset-edit-field select{background:#1e252b;border:1px solid #2a3138;color:#f0f4f8;border-radius:4px;padding:10px 12px;outline:none;font-size:13px}
 .preset-edit-field input:focus,.preset-edit-field textarea:focus,.preset-edit-field select:focus{border-color:#00d4aa}
 .preset-edit-field textarea{min-height:80px;resize:vertical;font-family:"Microsoft YaHei",system-ui}
+.preset-hover-preview{position:fixed;z-index:400;display:none;pointer-events:none;background:#1e252b;border:1px solid #3a444d;border-radius:8px;padding:6px;box-shadow:0 12px 32px rgba(0,0,0,.55);max-width:min(320px,42vw);max-height:min(460px,80vh)}
+.preset-hover-preview img{display:block;max-width:min(308px,40vw);max-height:min(448px,78vh);width:auto;height:auto;object-fit:contain;border-radius:5px;background:#15191c}
+.preset-card-main:hover .preset-card-title{color:#00d4aa}
 .preset-edit-image-preview{flex:1;background:#1e252b;border:1px solid #2a3138;border-radius:6px;display:flex;align-items:center;justify-content:center;min-height:300px;overflow:hidden;position:relative}
 .preset-edit-image-preview img{max-width:100%;max-height:100%;object-fit:contain}
 .preset-edit-nav{position:absolute;top:50%;transform:translateY(-50%);width:36px;height:54px;border:1px solid rgba(255,255,255,.14);background:rgba(15,20,24,.72);color:#e6f2f7;font-size:28px;line-height:1;border-radius:7px;display:none;align-items:center;justify-content:center;cursor:pointer;z-index:3;padding:0;transition:background .15s,border-color .15s,color .15s}

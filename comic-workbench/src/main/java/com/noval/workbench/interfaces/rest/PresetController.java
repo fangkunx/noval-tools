@@ -178,6 +178,25 @@ public class PresetController {
     }
 
     /**
+     * 一键链接：将预设条目当前主图（imageUrl）上传到云盘（默认七牛云），
+     * 并把 imageUrl 及 imageUrls 中同一张图替换为云盘地址
+     * POST /api/presets/upload-to-cloud?novelId=123
+     */
+    @PostMapping("/upload-to-cloud")
+    public ResponseEntity<?> uploadToCloud(@RequestParam Long novelId) {
+        try {
+            Preset preset = presetService.uploadPresetImagesToCloud(novelId);
+            return ResponseEntity.ok((Object) toMap(preset));
+        } catch (NoSuchElementException e) {
+            return ResponseEntity.status(404)
+                    .body((Object) new ErrorResponse("Not Found", e.getMessage()));
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
+    }
+
+    /**
      * 手动切换预设条目的主图
      * POST /api/presets/select-image
      */

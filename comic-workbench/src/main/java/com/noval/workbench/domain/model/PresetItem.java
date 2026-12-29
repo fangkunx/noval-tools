@@ -17,7 +17,9 @@ public class PresetItem {
     private final List<String> imageUrls;
 
     public PresetItem(String name, String description, PresetType type, String imageUrl) {
-        this(name, description, type, imageUrl, null);
+        this(name, description, type, imageUrl,
+                (imageUrl != null && !imageUrl.trim().isEmpty())
+                        ? Collections.singletonList(imageUrl) : null);
     }
 
     public PresetItem(String name, String description, PresetType type,
@@ -26,18 +28,15 @@ public class PresetItem {
         this.description = description;
         this.type = type;
         this.imageUrl = imageUrl;
-        List<String> merged = new ArrayList<>();
+        List<String> copied = new ArrayList<>();
         if (imageUrls != null) {
             for (String url : imageUrls) {
-                if (url != null && !url.trim().isEmpty() && !merged.contains(url.trim())) {
-                    merged.add(url.trim());
+                if (url != null && !url.trim().isEmpty() && !copied.contains(url.trim())) {
+                    copied.add(url.trim());
                 }
             }
         }
-        if (imageUrl != null && !imageUrl.trim().isEmpty() && !merged.contains(imageUrl.trim())) {
-            merged.add(imageUrl.trim());
-        }
-        this.imageUrls = Collections.unmodifiableList(merged);
+        this.imageUrls = Collections.unmodifiableList(copied);
     }
 
     public String getName() { return name; }
@@ -56,11 +55,16 @@ public class PresetItem {
                 }
             }
         }
+        String imageUrl = (String) map.get("imageUrl");
+        if (!map.containsKey("imageUrls")
+                && imageUrl != null && !imageUrl.trim().isEmpty() && !urls.contains(imageUrl.trim())) {
+            urls.add(imageUrl.trim());
+        }
         return new PresetItem(
                 (String) map.get("name"),
                 (String) map.get("description"),
                 PresetType.fromString((String) map.get("type")),
-                (String) map.get("imageUrl"),
+                imageUrl,
                 urls
         );
     }

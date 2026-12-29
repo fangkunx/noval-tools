@@ -524,6 +524,85 @@ document.addEventListener('change', async (e) => {
   }
 });
 
+// ========== 预设列表文字悬停图片预览 ==========
+let presetHoverPreviewEl = null;
+let presetHoverAnchor = null;
+let presetHoverCard = null;
+
+function getPresetHoverPreviewEl() {
+  if (!presetHoverPreviewEl) {
+    presetHoverPreviewEl = document.createElement('div');
+    presetHoverPreviewEl.className = 'preset-hover-preview';
+    presetHoverPreviewEl.innerHTML = '<img alt="" />';
+    document.body.appendChild(presetHoverPreviewEl);
+  }
+  return presetHoverPreviewEl;
+}
+
+function positionPresetHoverPreview() {
+  if (!presetHoverPreviewEl || presetHoverPreviewEl.style.display === 'none') return;
+  const rect = (presetHoverAnchor || presetHoverCard)?.getBoundingClientRect();
+  if (!rect) return;
+  const el = presetHoverPreviewEl;
+  const pw = el.offsetWidth || 260;
+  const ph = el.offsetHeight || 340;
+  let left = rect.right + 14;
+  if (left + pw > window.innerWidth - 10) {
+    left = Math.max(10, rect.left - pw - 14);
+  }
+  let top = rect.top - 12;
+  if (top + ph > window.innerHeight - 10) {
+    top = window.innerHeight - ph - 10;
+  }
+  if (top < 10) top = 10;
+  el.style.left = left + 'px';
+  el.style.top = top + 'px';
+}
+
+function showPresetHoverPreview(card, anchor) {
+  const url = card?.dataset.imageUrl
+    || card?.querySelector('.preset-card-thumb')?.getAttribute('src')
+    || '';
+  if (!url) return;
+  const el = getPresetHoverPreviewEl();
+  const img = el.querySelector('img');
+  if (img.getAttribute('src') !== url) {
+    img.onload = () => {
+      if (presetHoverCard) positionPresetHoverPreview();
+    };
+    img.src = url;
+  }
+  el.style.display = 'block';
+  presetHoverCard = card;
+  presetHoverAnchor = anchor;
+  positionPresetHoverPreview();
+}
+
+function hidePresetHoverPreview() {
+  if (presetHoverPreviewEl) presetHoverPreviewEl.style.display = 'none';
+  presetHoverCard = null;
+  presetHoverAnchor = null;
+}
+
+document.addEventListener('mouseover', (e) => {
+  const main = e.target.closest?.('#preset-panel-body .preset-card-main');
+  if (!main) return;
+  const card = main.closest('.preset-card');
+  if (!card) return;
+  showPresetHoverPreview(card, main);
+});
+
+document.addEventListener('mouseout', (e) => {
+  const main = e.target.closest?.('#preset-panel-body .preset-card-main');
+  if (!main) return;
+  const to = e.relatedTarget;
+  if (to && main.contains(to)) return;
+  hidePresetHoverPreview();
+});
+
+document.addEventListener('click', hidePresetHoverPreview);
+document.addEventListener('scroll', hidePresetHoverPreview, true);
+
 // 分镜表格内编辑：失焦自动保存
 let saveTimer = null;
 document.addEventListener('focusout', async (e) => {
@@ -987,6 +1066,10 @@ document.addEventListener('click', async (e) => {
 
     case 'run-preset-batch-image':
       await runPresetBatchImageGeneration(target);
+      break;
+
+    case 'preset-upload-cloud':
+      await uploadPresetImagesToCloud(target);
       break;
 
     case 'smart-character':
@@ -1626,6 +1709,7 @@ async function openPresetPanel() {
       <button class="btn-sm" data-action="smart-scene">智能场景</button>
       <button class="btn-sm" data-action="smart-prop">智能道具</button>
       <button class="btn-sm gold" data-action="preset-batch-image">一键形象</button>
+      <button class="btn-sm" data-action="preset-upload-cloud" title="仅上传当前主图到七牛云并替换为云盘链接">一键链接</button>
       <span class="sp-footer-spacer"></span>
       <button class="btn" data-action="close-preset-panel">取消</button>
       <button class="btn gold" data-action="save-preset">保存预设</button>
@@ -1927,7 +2011,6 @@ function renderPresetItem(item, type) {
   const label = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
   const imageUrls = Array.isArray(item.imageUrls) ? item.imageUrls.filter(Boolean) : [];
   const mainImageUrl = item.imageUrl || imageUrls[imageUrls.length - 1] || '';
-  if (mainImageUrl && !imageUrls.includes(mainImageUrl)) imageUrls.push(mainImageUrl);
   return `<div class="preset-card" data-type="${type}" data-image-url="${escapeHtml(mainImageUrl)}" data-image-urls="${escapeHtml(JSON.stringify(imageUrls))}">
     <input type="checkbox" class="preset-check" onchange="updatePresetSelectedCount()" />
     ${mainImageUrl ? `<img class="preset-card-thumb" src="${escapeHtml(mainImageUrl)}" alt="" data-action="edit-preset-item" data-type="${type}" title="共 ${imageUrls.length} 张图，点击查看/切换" style="cursor:pointer" />` : ''}
@@ -2084,7 +2167,8 @@ async function openPresetBatchImageModal() {
 
 function parsePresetCardImageUrls(card) {
   const urls = [];
-  if (card?.dataset.imageUrls) {
+  const hasAttr = !!(card && card.dataset && card.dataset.imageUrls !== undefined);
+  if (hasAttr) {
     try {
       const parsed = JSON.parse(card.dataset.imageUrls);
       if (Array.isArray(parsed)) {
@@ -2092,10 +2176,12 @@ function parsePresetCardImageUrls(card) {
       }
     } catch (e) {}
   }
-  const main = card?.dataset.imageUrl
-    || card?.querySelector('.preset-card-thumb')?.getAttribute('src')
-    || '';
-  if (main && !urls.includes(main)) urls.push(main);
+  if (!hasAttr) {
+    const main = card?.dataset.imageUrl
+      || card?.querySelector('.preset-card-thumb')?.getAttribute('src')
+      || '';
+    if (main) urls.push(main);
+  }
   return urls;
 }
 
@@ -2139,8 +2225,12 @@ async function switchPresetImageStep(modal, delta) {
   const urls = modal._imageUrls || [];
   if (urls.length <= 1) return;
   let idx = urls.indexOf(modal._generatedImageUrl);
-  if (idx < 0) idx = 0;
-  const nextIdx = (idx + delta + urls.length) % urls.length;
+  let nextIdx;
+  if (idx < 0) {
+    nextIdx = delta > 0 ? 0 : urls.length - 1;
+  } else {
+    nextIdx = (idx + delta + urls.length) % urls.length;
+  }
   const imageUrl = urls[nextIdx];
   const type = modal._presetType || 'character';
   const matchName = modal.dataset.originalName
@@ -2186,7 +2276,6 @@ function renderPresetEditGallery(modal) {
 
 function applyPresetCardImage(card, imageUrl, imageUrls) {
   const urls = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : parsePresetCardImageUrls(card);
-  if (imageUrl && !urls.includes(imageUrl)) urls.push(imageUrl);
   card.dataset.imageUrl = imageUrl || '';
   card.dataset.imageUrls = JSON.stringify(urls);
   if (!imageUrl) return;
@@ -2306,6 +2395,40 @@ async function runPresetBatchImageGeneration(target) {
     if (document.body.contains(target)) {
       target.disabled = false;
       target.textContent = originalLabel;
+    }
+  }
+}
+
+async function uploadPresetImagesToCloud(button) {
+  if (!currentNovelId) { notify('请先选择小说'); return; }
+  const originalLabel = button?.textContent || '一键链接';
+  if (button) {
+    button.disabled = true;
+    button.textContent = '上传中...';
+  }
+  try {
+    const res = await api(`/api/presets/upload-to-cloud?novelId=${currentNovelId}`, { method: 'POST' });
+    const groups = [
+      ['character', res.characters || []],
+      ['scene', res.scenes || []],
+      ['prop', res.props || []]
+    ];
+    let count = 0;
+    groups.forEach(([type, items]) => {
+      items.forEach(item => {
+        if (!item || !item.imageUrl) return;
+        const urls = Array.isArray(item.imageUrls) ? item.imageUrls : [];
+        updatePresetCardImage(type, item.name, item.description, item.imageUrl, urls);
+        count++;
+      });
+    });
+    notify(count > 0 ? `一键链接完成：${count} 项当前主图已转为云盘链接` : '没有可上传的当前主图');
+  } catch (e) {
+    notify('一键链接失败: ' + e.message);
+  } finally {
+    if (button && document.body.contains(button)) {
+      button.disabled = false;
+      button.textContent = originalLabel;
     }
   }
 }

@@ -42,6 +42,13 @@
             <groupId>org.xerial</groupId>
             <artifactId>sqlite-jdbc</artifactId>
         </dependency>
+
+        <!-- AI Gateway：同进程集成 provider / /v1 接口 -->
+        <dependency>
+            <groupId>com.noval</groupId>
+            <artifactId>gateway</artifactId>
+            <version>${project.version}</version>
+        </dependency>
     </dependencies>
 
     <build>

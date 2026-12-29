@@ -67,27 +67,69 @@ public class JdbcShotRepository implements ShotRepository {
 
     private Long insert(Shot shot) {
         jdbcTemplate.update(
-                "INSERT INTO shot (novel_id, sequence, original_text, scene_description, prompt_text, tags, state, main_image_url, alt_image_urls) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO shot (novel_id, sequence, original_text, scene_description, prompt_text, tags, state, main_image_url, alt_image_urls, error_message) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 shot.getNovelId(), shot.getSequence(), shot.getOriginalText(),
                 shot.getSceneDescription(), shot.getPromptText(),
                 serializeList(shot.getTags()),
                 shot.getState().name(),
-                shot.getMainImageUrl(), serializeList(shot.getAltImageUrls())
+                shot.getMainImageUrl(), serializeList(shot.getAltImageUrls()),
+                shot.getErrorMessage()
         );
         return jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
     }
 
     private void update(Shot shot) {
         jdbcTemplate.update(
-                "UPDATE shot SET novel_id=?, sequence=?, original_text=?, scene_description=?, prompt_text=?, tags=?, state=?, main_image_url=?, alt_image_urls=? WHERE id=?",
+                "UPDATE shot SET novel_id=?, sequence=?, original_text=?, scene_description=?, prompt_text=?, tags=?, state=?, main_image_url=?, alt_image_urls=?, error_message=? WHERE id=?",
                 shot.getNovelId(), shot.getSequence(), shot.getOriginalText(),
                 shot.getSceneDescription(), shot.getPromptText(),
                 serializeList(shot.getTags()),
                 shot.getState().name(),
                 shot.getMainImageUrl(), serializeList(shot.getAltImageUrls()),
+                shot.getErrorMessage(),
                 shot.getId()
         );
+    }
+
+    @Override
+    public int claimForInference(Long shotId) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET state = ?, error_message = NULL WHERE id = ? AND state IN (?, ?)",
+                ShotState.INFERRING.name(), shotId,
+                ShotState.PENDING.name(), ShotState.FAILED.name());
+    }
+
+    @Override
+    public int claimForGeneration(Long shotId) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET state = ?, error_message = NULL " +
+                        "WHERE id = ? AND state IN (?, ?) AND prompt_text IS NOT NULL AND TRIM(prompt_text) <> ''",
+                ShotState.GENERATING.name(), shotId,
+                ShotState.INFERRED.name(), ShotState.FAILED.name());
+    }
+
+    @Override
+    public int completeInference(Long shotId, String promptText) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET prompt_text = ?, state = ?, error_message = NULL WHERE id = ? AND state = ?",
+                promptText, ShotState.INFERRED.name(), shotId, ShotState.INFERRING.name());
+    }
+
+    @Override
+    public int completeGeneration(Long shotId, String mainImageUrl, List<String> altImageUrls) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET main_image_url = ?, alt_image_urls = ?, state = ?, error_message = NULL " +
+                        "WHERE id = ? AND state = ?",
+                mainImageUrl, serializeList(altImageUrls), ShotState.GENERATED.name(),
+                shotId, ShotState.GENERATING.name());
+    }
+
+    @Override
+    public int markFailed(Long shotId, ShotState fromState, String errorMessage) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET state = ?, error_message = ? WHERE id = ? AND state = ?",
+                ShotState.FAILED.name(), errorMessage, shotId, fromState.name());
     }
 
     @Override
@@ -127,6 +169,7 @@ public class JdbcShotRepository implements ShotRepository {
                     .state(ShotState.valueOf(rs.getString("state")))
                     .mainImageUrl(rs.getString("main_image_url"))
                     .altImageUrls(deserializeList(rs.getString("alt_image_urls")))
+                    .errorMessage(rs.getString("error_message"))
                     .build();
         }
     }

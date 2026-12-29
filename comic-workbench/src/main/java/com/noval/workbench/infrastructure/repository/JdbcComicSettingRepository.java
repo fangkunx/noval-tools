@@ -3,10 +3,12 @@ package com.noval.workbench.infrastructure.repository;
 import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.repository.ComicSettingRepository;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 @Repository
@@ -20,20 +22,50 @@ public class JdbcComicSettingRepository implements ComicSettingRepository {
 
     @Override
     public Optional<ComicSetting> findByNovelId(Long novelId) {
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
-                "SELECT * FROM comic_setting WHERE novel_id = ?", novelId);
-        if (rows.isEmpty()) return Optional.empty();
-        Map<String, Object> row = rows.get(0);
-        return Optional.of(new ComicSetting.Builder()
-                .id(((Number) row.get("id")).longValue())
-                .novelId(((Number) row.get("novel_id")).longValue())
-                .textModelId((String) row.get("text_model_id"))
-                .imageModelId((String) row.get("image_model_id"))
-                .artStyleId((String) row.get("art_style_id"))
-                .prefixPrompt((String) row.get("prefix_prompt"))
-                .suffixPrompt((String) row.get("suffix_prompt"))
-                .aspectRatio((String) row.get("aspect_ratio"))
-                .build());
+        if (novelId == null) {
+            return Optional.empty();
+        }
+        // 同一本小说若存在历史重复配置，优先取最新一条
+        List<ComicSetting> results = jdbcTemplate.query(
+                "SELECT * FROM comic_setting WHERE novel_id = ? ORDER BY id DESC LIMIT 1",
+                new RowMapper<ComicSetting>() {
+                    @Override
+                    public ComicSetting mapRow(ResultSet rs, int rowNum) throws SQLException {
+                        return new ComicSetting.Builder()
+                                .id(rs.getLong("id"))
+                                .novelId(rs.getLong("novel_id"))
+                                .textModelId(normalizeModelId(rs.getString("text_model_id")))
+                                .imageModelId(normalizeModelId(rs.getString("image_model_id")))
+                                .artStyleId(rs.getString("art_style_id"))
+                                .prefixPrompt(rs.getString("prefix_prompt"))
+                                .suffixPrompt(rs.getString("suffix_prompt"))
+                                .aspectRatio(rs.getString("aspect_ratio"))
+                                .build();
+                    }
+                }, novelId);
+        return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
+    }
+
+    /**
+     * 兼容历史数据：旧版本在 comic_setting 中保存的是账号表 id（纯数字），
+     * 这类值不是 gateway 模型 ID，读取时统一视为未配置，让用户在漫画设置中重新选择。
+     */
+    private String normalizeModelId(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        boolean legacyNumericId = true;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (!Character.isDigit(trimmed.charAt(i))) {
+                legacyNumericId = false;
+                break;
+            }
+        }
+        return legacyNumericId ? null : trimmed;
     }
 
     @Override

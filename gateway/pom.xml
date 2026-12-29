@@ -78,6 +78,8 @@
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
                     <mainClass>com.noval.gateway.GatewayApplication</mainClass>
+                    <!-- 可执行 fat jar 追加 exec classifier，保留普通 jar 供 comic-workbench 依赖 -->
+                    <classifier>exec</classifier>
                 </configuration>
             </plugin>
         </plugins>

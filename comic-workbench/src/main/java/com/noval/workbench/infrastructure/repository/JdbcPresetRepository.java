@@ -29,6 +29,10 @@ public class JdbcPresetRepository implements PresetRepository {
                 .id(((Number) row.get("id")).longValue())
                 .novelId(((Number) row.get("novel_id")).longValue())
                 .plotSummary((String) row.get("plot_summary"))
+                .plotPromptTemplate((String) row.get("plot_prompt_template"))
+                .characterPromptTemplate((String) row.get("character_prompt_template"))
+                .scenePromptTemplate((String) row.get("scene_prompt_template"))
+                .propPromptTemplate((String) row.get("prop_prompt_template"))
                 .characters(parseItems((String) row.get("characters")))
                 .scenes(parseItems((String) row.get("scenes")))
                 .props(parseItems((String) row.get("props")))
@@ -40,8 +44,10 @@ public class JdbcPresetRepository implements PresetRepository {
     public Preset save(Preset preset) {
         if (preset.getId() == null) {
             jdbcTemplate.update(
-                    "INSERT INTO preset (novel_id, plot_summary, characters, scenes, props) VALUES (?, ?, ?, ?, ?)",
-                    preset.getNovelId(), preset.getPlotSummary(),
+                    "INSERT INTO preset (novel_id, plot_summary, plot_prompt_template, character_prompt_template, scene_prompt_template, prop_prompt_template, characters, scenes, props) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    preset.getNovelId(), preset.getPlotSummary(), preset.getPlotPromptTemplate(),
+                    preset.getCharacterPromptTemplate(), preset.getScenePromptTemplate(),
+                    preset.getPropPromptTemplate(),
                     serializeItems(preset.getCharacters()),
                     serializeItems(preset.getScenes()),
                     serializeItems(preset.getProps()));
@@ -49,8 +55,12 @@ public class JdbcPresetRepository implements PresetRepository {
             return findByNovelId(preset.getNovelId()).orElse(preset);
         } else {
             jdbcTemplate.update(
-                    "UPDATE preset SET plot_summary=?, characters=?, scenes=?, props=? WHERE id=?",
+                    "UPDATE preset SET plot_summary=?, plot_prompt_template=?, character_prompt_template=?, scene_prompt_template=?, prop_prompt_template=?, characters=?, scenes=?, props=? WHERE id=?",
                     preset.getPlotSummary(),
+                    preset.getPlotPromptTemplate(),
+                    preset.getCharacterPromptTemplate(),
+                    preset.getScenePromptTemplate(),
+                    preset.getPropPromptTemplate(),
                     serializeItems(preset.getCharacters()),
                     serializeItems(preset.getScenes()),
                     serializeItems(preset.getProps()),

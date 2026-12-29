@@ -1,5 +1,5 @@
 server:
-  port: 8082
+  port: 8081
 
 spring:
   profiles:
@@ -7,6 +7,96 @@ spring:
   thymeleaf:
     cache: false
 
+# workbench 自身的后台任务与本地图片存储
+workbench:
+  shot:
+    concurrency: 2
+  uploads-dir: ./uploads
+
+# 同进程集成 gateway：独立 H2 数据源（默认沿用 gateway 的本地库路径）
+gateway:
+  datasource:
+    url: jdbc:h2:file:./data/gateway-db;AUTO_SERVER=TRUE
+    username: sa
+    password:
+  # Provider 配置骨架（真实密钥在本地 application-dev.yml 中，不提交）
+  providers:
+    openai:
+      api-key: ${OPENAI_API_KEY:}
+      base-url: https://api.openai.com
+    claude:
+      api-key: ${CLAUDE_API_KEY:}
+      base-url: https://api.anthropic.com
+    google:
+      api-key: ${GOOGLE_API_KEY:}
+      base-url: https://generativelanguage.googleapis.com
+    deepseek:
+      api-key: ${DEEPSEEK_API_KEY:}
+      base-url: https://api.deepseek.com
+      # 模型清单；删除 models 段落则使用 DeepSeekProvider 内置默认清单。
+      # capabilities 取值: CHAT / VISION / IMAGE_GEN / IMAGE_EDIT / IMAGE_COMPOSE，缺省为 CHAT
+      models:
+        - id: deepseek-chat
+          name: DeepSeek Chat
+          capabilities: [CHAT, VISION]
+        - id: deepseek-flash
+          name: DeepSeek Chat
+          capabilities: [CHAT, VISION]
+        - id: deepseek-pro
+          name: DeepSeek Chat
+          capabilities: [CHAT, VISION]
+        - id: deepseek-reasoner
+          name: DeepSeek Reasoner
+          capabilities: [CHAT]
+    grsai:
+      api-key: ${GRSAI_API_KEY:}
+      base-url: https://grsaiapi.com
+    kl-chat:
+      api-key: ${KL_CHAT_API_KEY:}
+      base-url: https://apikl.ai
+    kl-image:
+      api-key: ${KL_IMAGE_API_KEY:}
+      base-url: https://apikl.ai
+    lk888:
+      api-key: ${LK888_API_KEY:sk-}
+      base-url: https://api.lk888.ai
+    ark:
+      api-key: ${ARK_API_KEY:}
+      base-url: https://ark.cn-beijing.volces.com/api/plan
+    opencode:
+      base-url: ${OPENCODE_BASE_URL:http://127.0.0.1:4444}
+      password: ${OPENCODE_PASSWORD:}
+      variant: ${OPENCODE_VARIANT:max}
+      connect-timeout-ms: ${OPENCODE_CONNECT_TIMEOUT_MS:5000}
+      read-timeout-ms: ${OPENCODE_READ_TIMEOUT_MS:300000}
+      model-refresh-ms: ${OPENCODE_MODEL_REFRESH_MS:300000}
+  # Qiniu Cloud OSS configuration（本期生图结果不接入七牛）
+  qiniu:
+    access-key: ${QINIU_ACCESS_KEY:}
+    secret-key: ${QINIU_SECRET_KEY:}
+    bucket: ${QINIU_BUCKET:}
+    domain: ${QINIU_DOMAIN:http://toj7jniwd.hn-bkt.clouddn.com}
+  logging:
+    request-body: true
+    response-body: true
+
+# LangSmith tracing configuration
+langsmith:
+  enabled: false
+  api-key: ${LANGSMITH_API_KEY:}
+  endpoint: https://api.smith.langchain.com
+  project-name: ai-gateway
+
+# Swagger / OpenAPI（保留 gateway 的 /v1 接口文档）
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+    operations-sorter: alpha
+
 logging:
   level:
     com.noval.workbench: DEBUG
+    com.noval.gateway: DEBUG

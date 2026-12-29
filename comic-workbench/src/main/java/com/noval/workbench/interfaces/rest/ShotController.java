@@ -3,6 +3,7 @@ package com.noval.workbench.interfaces.rest;
 import com.noval.workbench.application.ShotService;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
+import com.noval.workbench.interfaces.rest.dto.BatchSubmitResponse;
 import com.noval.workbench.interfaces.rest.dto.ShotRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotResponse;
 import com.noval.workbench.interfaces.rest.dto.ErrorResponse;
@@ -93,6 +94,7 @@ public class ShotController {
                 .altImageUrls(request.getAltImageUrls() != null ? request.getAltImageUrls() : existing.getAltImageUrls())
                 .tags(request.getTags() != null ? request.getTags() : existing.getTags())
                 .state(request.getState() != null ? ShotState.valueOf(request.getState()) : existing.getState())
+                .errorMessage(existing.getErrorMessage())
                 .build();
         Shot updated = shotService.update(id, merged);
         return ResponseEntity.ok((Object) ShotResponse.from(updated));
@@ -110,8 +112,13 @@ public class ShotController {
             @RequestParam(required = false, defaultValue = "all") String scope,
             @RequestParam(required = false, defaultValue = "1") int page,
             @RequestParam(required = false, defaultValue = "10") int size) {
-        shotService.batchInfer(novelId, scope, page, size);
-        return ResponseEntity.ok().build();
+        try {
+            int submitted = shotService.batchInfer(novelId, scope, page, size);
+            return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
     }
 
     @PostMapping("/batch-generate")
@@ -120,8 +127,35 @@ public class ShotController {
             @RequestParam(required = false, defaultValue = "all") String scope,
             @RequestParam(required = false, defaultValue = "1") int page,
             @RequestParam(required = false, defaultValue = "10") int size) {
-        shotService.batchGenerate(novelId, scope, page, size);
-        return ResponseEntity.ok().build();
+        try {
+            int submitted = shotService.batchGenerate(novelId, scope, page, size);
+            return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
+    }
+
+    @PostMapping("/{id}/infer")
+    public ResponseEntity<?> inferSingle(@PathVariable Long id) {
+        try {
+            int submitted = shotService.inferSingle(id);
+            return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
+    }
+
+    @PostMapping("/{id}/generate")
+    public ResponseEntity<?> generateSingle(@PathVariable Long id) {
+        try {
+            int submitted = shotService.generateSingle(id);
+            return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
     }
 
     /**

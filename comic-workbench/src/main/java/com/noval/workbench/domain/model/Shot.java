@@ -17,6 +17,7 @@ public class Shot {
     private final List<String> altImageUrls;
     private final List<String> tags;
     private final ShotState state;
+    private final String errorMessage;
 
     private Shot(Builder builder) {
         this.id = builder.id;
@@ -33,6 +34,7 @@ public class Shot {
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(builder.tags);
         this.state = builder.state;
+        this.errorMessage = builder.errorMessage;
     }
 
     public Long getId() { return id; }
@@ -45,6 +47,7 @@ public class Shot {
     public List<String> getAltImageUrls() { return altImageUrls; }
     public List<String> getTags() { return tags; }
     public ShotState getState() { return state; }
+    public String getErrorMessage() { return errorMessage; }
 
     public static Builder builder() { return new Builder(); }
 
@@ -59,6 +62,7 @@ public class Shot {
         private List<String> altImageUrls;
         private List<String> tags;
         private ShotState state = ShotState.PENDING;
+        private String errorMessage;
 
         public Builder id(Long id) { this.id = id; return this; }
         public Builder novelId(Long novelId) { this.novelId = novelId; return this; }
@@ -70,6 +74,7 @@ public class Shot {
         public Builder altImageUrls(List<String> altImageUrls) { this.altImageUrls = altImageUrls; return this; }
         public Builder tags(List<String> tags) { this.tags = tags; return this; }
         public Builder state(ShotState state) { this.state = state; return this; }
+        public Builder errorMessage(String errorMessage) { this.errorMessage = errorMessage; return this; }
         public Shot build() { return new Shot(this); }
     }
 }

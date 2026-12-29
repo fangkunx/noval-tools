@@ -19,6 +19,7 @@ public class ShotResponse {
     private List<String> altImageUrls;
     private List<String> tags;
     private String state;
+    private String errorMessage;
 
     public static ShotResponse from(Shot shot) {
         ShotResponse resp = new ShotResponse();
@@ -32,6 +33,7 @@ public class ShotResponse {
         resp.altImageUrls = shot.getAltImageUrls();
         resp.tags = shot.getTags();
         resp.state = shot.getState().name();
+        resp.errorMessage = shot.getErrorMessage();
         return resp;
     }
 
@@ -55,4 +57,6 @@ public class ShotResponse {
     public void setTags(List<String> tags) { this.tags = tags; }
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }
+    public String getErrorMessage() { return errorMessage; }
+    public void setErrorMessage(String errorMessage) { this.errorMessage = errorMessage; }
 }

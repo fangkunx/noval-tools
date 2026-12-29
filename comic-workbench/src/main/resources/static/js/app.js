@@ -14,6 +14,7 @@ let storyPage = 1;
 let storyPageSize = 10;
 let storyTotal = 0;
 let storyRenderToken = 0; // 防止并发请求时旧响应覆盖新页面
+let storyPollTimer = null; // 批量任务进行中轮询当前页
 let assetFilterNovelId = null; // 资产页小说过滤：null = 显示全部
 
 // ========== API 调用 ==========
@@ -62,6 +63,7 @@ function addCard(label = '创建新内容') {
 
 async function show(viewName = 'novels') {
   currentView = viewName;
+  if (viewName !== 'story') stopStoryPolling();
   document.querySelectorAll('.main-nav button').forEach(b =>
     b.classList.toggle('active', b.dataset.view === viewName)
   );
@@ -91,6 +93,7 @@ async function renderNovels() {
         ${addCard('创建小说')}
         ${novels.map(n => `
           <div class="card novel-card ${n.vip ? 'vip' : ''}" data-novel-id="${n.id}" data-action="open-novel">
+            <button class="btn-sm danger novel-delete-btn" data-action="delete-novel" data-novel-id="${n.id}" title="删除小说">删除</button>
             <div class="bookmark">${n.vip ? '♛' : '♡'}</div>
             <h3>${n.title || '未命名'}</h3>
             <p class="meta">${n.vip ? 'VIP 持续更新' : (n.source || '')}</p>
@@ -255,8 +258,48 @@ async function renderAccounts() {
 }
 
 // ========== 分镜台 ==========
+function stopStoryPolling() {
+  if (storyPollTimer) {
+    clearInterval(storyPollTimer);
+    storyPollTimer = null;
+  }
+}
+
+function ensureStoryPolling(hasActive) {
+  if (!hasActive) {
+    stopStoryPolling();
+    return;
+  }
+  if (!storyPollTimer) {
+    storyPollTimer = setInterval(() => {
+      if (currentView !== 'story' || !currentNovelId) {
+        stopStoryPolling();
+        return;
+      }
+      renderStory();
+    }, 2000);
+  }
+}
+
+function hasActiveShots(shots) {
+  return (shots || []).some(s => s.state === 'INFERRING' || s.state === 'GENERATING');
+}
+
+function shotStateLabel(state) {
+  const labels = {
+    PENDING: '待处理',
+    INFERRING: '推理中',
+    INFERRED: '已推理',
+    GENERATING: '生图中',
+    GENERATED: '已生图',
+    FAILED: '失败'
+  };
+  return labels[state] || state || '';
+}
+
 async function renderStory() {
   if (!currentNovelId) {
+    stopStoryPolling();
     view.innerHTML = shell('小说分镜台', '请先选择一个小说。可在"小说库"中点击卡片进入。');
     return;
   }
@@ -268,12 +311,14 @@ async function renderStory() {
 
   let shots = [];
   let total = 0;
+  let shotsLoaded = false;
   try {
     const result = await api(`/api/shots?novelId=${novelId}&page=${page}&size=${size}`);
     if (token !== storyRenderToken) return; // 已有更新的渲染请求，丢弃本次结果
     shots = result.data || [];
     total = result.total || 0;
     storyTotal = total;
+    shotsLoaded = true;
   } catch (e) {}
   let novel = null;
   try { novel = await api(`/api/novels/${novelId}`); } catch (e) {}
@@ -333,10 +378,14 @@ async function renderStory() {
                 </td>
                 <td class="col-op">
                   <div class="cell-actions">
-                    <button class="btn-sm teal" data-action="infer-shot" data-shot-id="${s.id}" title="推理提示词">推理词</button>
-                    <button class="btn-sm" data-action="generate-shot" data-shot-id="${s.id}" title="生成图片">生图</button>
+                    <button class="btn-sm teal" data-action="infer-shot" data-shot-id="${s.id}" title="推理提示词" ${(s.state === 'INFERRING' || s.state === 'GENERATING') ? 'disabled' : ''}>${s.state === 'INFERRING' ? '推理中' : '推理词'}</button>
+                    <button class="btn-sm" data-action="generate-shot" data-shot-id="${s.id}" title="生成图片" ${(s.state === 'INFERRING' || s.state === 'GENERATING') ? 'disabled' : ''}>${s.state === 'GENERATING' ? '生图中' : '生图'}</button>
                     <button class="btn-sm" data-action="edit-shot" data-shot-id="${s.id}" title="编辑分镜">编辑</button>
                     <button class="btn-sm danger" data-action="delete-shot" data-shot-id="${s.id}" title="删除分镜">删除</button>
+                  </div>
+                  <div class="shot-status-line">
+                    <span class="shot-state state-${escapeHtml(String(s.state || '').toLowerCase())}">${escapeHtml(shotStateLabel(s.state))}</span>
+                    ${s.errorMessage ? `<span class="shot-error" title="${escapeHtml(s.errorMessage)}">${escapeHtml(s.errorMessage)}</span>` : ''}
                   </div>
                 </td>
               </tr>
@@ -366,6 +415,10 @@ async function renderStory() {
         </div>
       </div>
     </div>`;
+
+  if (shotsLoaded) {
+    ensureStoryPolling(hasActiveShots(shots));
+  }
 }
 
 // ========== 弹窗 ==========
@@ -458,6 +511,17 @@ document.addEventListener('change', async (e) => {
     storyPage = 1;
     renderStory();
   }
+  if (target.matches('.preset-check')) {
+    syncPresetCardCheck(target);
+    updatePresetSelectedCount();
+  }
+  if (target.matches('input[name="pim-style"]')) {
+    const modal = modalRoot.querySelector('.preset-image-modal');
+    const styles = modal?._styles || [];
+    const style = styles.find(s => String(s.id) === String(target.value));
+    const promptEl = modalRoot.querySelector('#preset-image-style-prompt');
+    if (promptEl) promptEl.value = style ? (style.description || '') : '';
+  }
 });
 
 // 分镜表格内编辑：失焦自动保存
@@ -513,12 +577,7 @@ document.addEventListener('click', async (e) => {
 
   // Tab 切换（最高优先级）
   if (tabName && target.matches('.sp-tab')) {
-    document.querySelectorAll('.sp-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
-    const section = document.querySelector(`.sp-section[data-section="${tabName}"]`);
-    if (section) {
-      const body = document.getElementById('preset-panel-body');
-      if (body) body.scrollTo({ top: section.offsetTop - 10, behavior: 'smooth' });
-    }
+    activatePresetTab(tabName);
     return;
   }
 
@@ -559,6 +618,26 @@ document.addEventListener('click', async (e) => {
       const rawId = target.dataset.novelId;
       assetFilterNovelId = rawId === '' ? null : parseInt(rawId);
       renderAssets();
+      break;
+    }
+
+    case 'delete-novel': {
+      const nId = parseInt(target.dataset.novelId);
+      if (!nId) break;
+      if (!confirm(`确认删除小说 #${nId}？\n该小说下的所有分镜也会一并删除，此操作不可恢复。`)) break;
+      try {
+        await api(`/api/novels/${nId}`, { method: 'DELETE' });
+        if (currentNovelId === nId) {
+          currentNovelId = null;
+          stopStoryPolling();
+        }
+        if (assetFilterNovelId === nId) assetFilterNovelId = null;
+        await loadNovelList();
+        notify('小说及关联分镜已删除');
+        renderNovels();
+      } catch (e) {
+        notify('删除失败: ' + e.message);
+      }
       break;
     }
 
@@ -690,17 +769,6 @@ document.addEventListener('click', async (e) => {
         </div>`);
       break;
 
-    case 'comic-settings':
-    case 'preset':
-      openModal(action === 'comic-settings' ? '漫画设置' : '预设设置', `
-        <div class="form-grid">
-          <div class="field"><label>图片推导词</label><select><option>图片推导词默认前缀</option><option>角色三视图</option><option>前后缀-测试</option></select></div>
-          <div class="field"><label>推理文本模型</label><select><option>DeepSeek · 文本</option><option>Kimi · 文本</option></select></div>
-          <div class="field"><label>推理图片模型</label><select><option>Grsai · 图像</option><option>VIP 自定义线路</option></select></div>
-          <div class="field"><label>宽高比</label><select><option>9:16</option><option>4:3</option></select></div>
-        </div>`);
-      break;
-
     case 'copy':
       const content = decodeURIComponent(target.dataset.content || '');
       navigator.clipboard?.writeText(content);
@@ -733,13 +801,27 @@ document.addEventListener('click', async (e) => {
 
     case 'infer-shot': {
       const shotId = target.dataset.shotId;
-      notify('推理提示词功能待实现');
+      if (!shotId) break;
+      try {
+        const res = await api(`/api/shots/${shotId}/infer`, { method: 'POST' });
+        notify(res && res.submittedCount > 0 ? '已提交推理任务' : '该分镜当前不可推理');
+        renderStory();
+      } catch (e) {
+        notify('提交失败: ' + (e.message || '未知错误'));
+      }
       break;
     }
 
     case 'generate-shot': {
       const shotId = target.dataset.shotId;
-      notify('生成图片功能待实现');
+      if (!shotId) break;
+      try {
+        const res = await api(`/api/shots/${shotId}/generate`, { method: 'POST' });
+        notify(res && res.submittedCount > 0 ? '已提交生图任务' : '该分镜当前不可生图');
+        renderStory();
+      } catch (e) {
+        notify('提交失败: ' + (e.message || '未知错误'));
+      }
       break;
     }
 
@@ -796,14 +878,7 @@ document.addEventListener('click', async (e) => {
     case 'switch-preset-tab': {
       const tab = target.dataset.tab;
       if (!tab) break;
-      // 高亮 tab 按钮
-      document.querySelectorAll('.sp-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-      // 滚动到对应 section
-      const section = document.querySelector(`.sp-section[data-section="${tab}"]`);
-      if (section) {
-        const body = document.getElementById('preset-panel-body');
-        if (body) body.scrollTo({ top: section.offsetTop - 10, behavior: 'smooth' });
-      }
+      activatePresetTab(tab);
       break;
     }
 
@@ -832,8 +907,13 @@ document.addEventListener('click', async (e) => {
           ? `novelId=${currentNovelId}&scope=all`
           : `novelId=${currentNovelId}&scope=page&page=${storyPage}&size=${storyPageSize}`;
         const endpoint = type === 'infer' ? '/api/shots/batch-infer' : '/api/shots/batch-generate';
-        await api(`${endpoint}?${params}`, { method: 'POST' });
-        notify(scope === 'all' ? `已提交全部 ${storyTotal} 个分镜` : '已提交当前页');
+        const res = await api(`${endpoint}?${params}`, { method: 'POST' });
+        const count = res && typeof res.submittedCount === 'number' ? res.submittedCount : 0;
+        if (count > 0) {
+          notify(`已提交 ${count} 条`);
+        } else {
+          notify('当前没有可处理的分镜');
+        }
         renderStory();
       } catch (e) {
         notify('操作失败: ' + e.message);
@@ -843,13 +923,9 @@ document.addEventListener('click', async (e) => {
 
     case 'save-preset': {
       try {
-        const plotSummary = document.querySelector('#preset-plot-summary')?.value || '';
-        const characters = collectPresetItems('character');
-        const scenes = collectPresetItems('scene');
-        const props = collectPresetItems('prop');
         await api('/api/presets', {
           method: 'POST',
-          body: JSON.stringify({ novelId: currentNovelId, plotSummary, characters, scenes, props })
+          body: JSON.stringify(collectPresetPayload())
         });
         notify('预设已保存');
         closePresetPanel();
@@ -880,14 +956,55 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    case 'infer-plot-summary': {
+      if (!currentNovelId) { notify('请先选择小说'); break; }
+      const btn = target;
+      const originalLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '推理中...';
+      try {
+        // 先保存当前提示词模板与预设内容，确保本次推理使用最新配置
+        await api('/api/presets', {
+          method: 'POST',
+          body: JSON.stringify(collectPresetPayload())
+        });
+        const res = await api(`/api/presets/infer-plot-summary?novelId=${currentNovelId}`, { method: 'POST' });
+        const textarea = document.querySelector('#preset-plot-summary');
+        if (textarea) textarea.value = res.plotSummary || '';
+        notify('剧情梗概已生成，请点击「保存预设」');
+      } catch (e) {
+        notify('推理失败: ' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = originalLabel;
+      }
+      break;
+    }
+
+    case 'preset-batch-image':
+      await openPresetBatchImageModal();
+      break;
+
+    case 'run-preset-batch-image':
+      await runPresetBatchImageGeneration(target);
+      break;
+
     case 'smart-character':
     case 'smart-scene':
     case 'smart-prop': {
       const type = action.replace('smart-', '');
       if (!currentNovelId) { notify('请先选择小说'); return; }
+      const originalLabel = target.textContent;
+      target.disabled = true;
+      target.textContent = '推理中...';
       try {
+        // 推理前先保存当前剧情梗概与提示词模板
+        await api('/api/presets', {
+          method: 'POST',
+          body: JSON.stringify(collectPresetPayload())
+        });
         const typeName = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
-        notify(`正在智能生成${typeName}...`);
+        notify(`正在智能推理${typeName}...`);
         const result = await api(`/api/presets/smart?novelId=${currentNovelId}&type=${type}`, { method: 'POST' });
         const listId = type === 'character' ? 'preset-characters' : type === 'scene' ? 'preset-scenes' : 'preset-props';
         const listEl = document.querySelector(`#${listId}`);
@@ -897,9 +1014,14 @@ document.addEventListener('click', async (e) => {
             : `<div class="sp-empty">暂无${typeName}</div>`;
           refreshAllPresetList();
         }
-        notify(`已生成 ${result.items?.length || 0} 个${typeName}`);
+        notify(`已推理生成 ${result.items?.length || 0} 个${typeName}，请点击「保存预设」`);
       } catch (err) {
-        notify('智能生成失败: ' + err.message);
+        const errorPrefix = type === 'character' ? '角色推理失败: '
+          : type === 'scene' ? '场景推理失败: ' : '道具推理失败: ';
+        notify(errorPrefix + err.message);
+      } finally {
+        target.disabled = false;
+        target.textContent = originalLabel;
       }
       break;
     }
@@ -1015,7 +1137,12 @@ document.addEventListener('click', async (e) => {
         const newCard = document.createElement('div');
         newCard.className = 'preset-card';
         newCard.dataset.type = type;
+        const generatedImageUrl = modal._generatedImageUrl || '';
+        const generatedImageUrls = modal._imageUrls || (generatedImageUrl ? [generatedImageUrl] : []);
+        newCard.dataset.imageUrl = generatedImageUrl;
+        newCard.dataset.imageUrls = JSON.stringify(generatedImageUrls);
         newCard.innerHTML = `<input type="checkbox" class="preset-check" onchange="updatePresetSelectedCount()" />
+          ${generatedImageUrl ? `<img class="preset-card-thumb" src="${escapeHtml(generatedImageUrl)}" alt="" title="共 ${generatedImageUrls.length} 张图，编辑可切换" />` : ''}
           <div class="preset-card-main">
             <div class="preset-card-title">${escapeHtml(newName)}</div>
             <div class="preset-card-desc">${escapeHtml(newDesc || '暂无描述')}</div>
@@ -1042,6 +1169,49 @@ document.addEventListener('click', async (e) => {
       modalRoot.innerHTML = '';
       break;
 
+    case 'preset-image-prev': {
+      const modal = modalRoot.querySelector('.preset-edit-modal');
+      if (!modal) break;
+      await switchPresetImageStep(modal, -1);
+      break;
+    }
+
+    case 'preset-image-next': {
+      const modal = modalRoot.querySelector('.preset-edit-modal');
+      if (!modal) break;
+      await switchPresetImageStep(modal, 1);
+      break;
+    }
+
+    case 'select-preset-image': {
+      const modal = modalRoot.querySelector('.preset-edit-modal');
+      if (!modal) break;
+      const imageUrl = target.dataset.url || '';
+      if (!imageUrl) break;
+      const type = modal._presetType || 'character';
+      const matchName = modal.dataset.originalName
+        || modal.querySelector('#preset-edit-name')?.value?.trim() || '';
+      try {
+        const res = await api('/api/presets/select-image', {
+          method: 'POST',
+          body: JSON.stringify({
+            novelId: currentNovelId,
+            type: type.toUpperCase(),
+            name: matchName,
+            imageUrl
+          })
+        });
+        modal._generatedImageUrl = res.imageUrl || imageUrl;
+        if (res.imageUrls && res.imageUrls.length) modal._imageUrls = res.imageUrls;
+        renderPresetEditPreview(modal);
+        updatePresetCardImageByName(type, matchName, modal._generatedImageUrl, modal._imageUrls);
+        notify('已设为主图');
+      } catch (e) {
+        notify('切换主图失败: ' + e.message);
+      }
+      break;
+    }
+
     case 'generate-preset-image': {
       const modal = modalRoot.querySelector('.preset-edit-modal');
       if (!modal) break;
@@ -1061,8 +1231,8 @@ document.addEventListener('click', async (e) => {
       btn.disabled = true;
       btn.textContent = '生成中...';
 
-      // 移除旧的 loading / 图片
-      preview.querySelectorAll('.preset-edit-loading, img').forEach(el => el.remove());
+      // 移除旧的 loading / 图片 / 占位提示
+      preview.querySelectorAll('.preset-edit-loading, img, .preset-edit-image-empty').forEach(el => el.remove());
       const loadingEl = document.createElement('div');
       loadingEl.className = 'preset-edit-loading';
       loadingEl.innerHTML = '<div class="preset-edit-spinner"></div><div>正在生成图片...</div>';
@@ -1071,20 +1241,57 @@ document.addEventListener('click', async (e) => {
       try {
         const prompt = buildPresetPrompt(type, name, desc, modal, customPrompt);
         const arts = await loadStyleList();
+        let stylePrompt = '';
         if (styleId) {
           const style = arts.find(s => String(s.id) === String(styleId));
-          if (style?.description) prompt.promptText += `，画风：${style.description}`;
+          if (style?.description) stylePrompt = style.description;
         }
 
-        notify(`图片生成功能待接入后端 AI 服务（${prompt.typeName} / ${aspectRatio}）`);
+        // 选择生图模型：优先使用漫画设置中的模型，否则取第一个可用模型
+        let setting = {};
+        try { setting = await api(`/api/comic-settings?novelId=${currentNovelId}`); } catch (e) {}
+        let models = [];
+        try { models = await api('/api/gateway/models?capability=IMAGE_GEN'); } catch (e) {}
+        if (!models || !models.length) {
+          throw new Error('暂无可用生图模型，请先检查网关模型配置');
+        }
+        const modelId = models.some(m => m.id === setting.imageModelId)
+          ? setting.imageModelId
+          : models[0].id;
+
+        // 编辑模式下用原名称匹配已保存的预设，避免改名后回写失败
+        const matchName = modal.dataset.originalName || name;
+        const res = await api('/api/presets/generate-image', {
+          method: 'POST',
+          body: JSON.stringify({
+            novelId: currentNovelId,
+            type: type.toUpperCase(),
+            name: matchName,
+            description: prompt.promptText,
+            imageModelId: modelId,
+            aspectRatio,
+            stylePrompt
+          })
+        });
+
         loadingEl.remove();
-        // 展示占位提示
-        const empty = document.createElement('div');
-        empty.className = 'preset-edit-image-empty';
-        empty.textContent = '待接入 AI 服务，暂无法出图';
-        preview.appendChild(empty);
+        modal._generatedImageUrl = res.imageUrl;
+        modal._imageUrls = res.imageUrls && res.imageUrls.length
+          ? res.imageUrls
+          : (modal._imageUrls || []).concat(res.imageUrl);
+        renderPresetEditPreview(modal);
+
+        // 回写卡片缩略图、主图与全部候选图
+        updatePresetCardImageByName(type, matchName, res.imageUrl, modal._imageUrls);
+        notify('图片已生成，已自动设为主图');
       } catch (e) {
         loadingEl.remove();
+        if (!preview.querySelector('img')) {
+          const empty = document.createElement('div');
+          empty.className = 'preset-edit-image-empty';
+          empty.textContent = '生成失败，请重试';
+          preview.appendChild(empty);
+        }
         notify('生成失败: ' + e.message);
       } finally {
         btn.disabled = false;
@@ -1137,30 +1344,6 @@ document.addEventListener('click', async (e) => {
 
     case 'one-click-character':
       notify('一键形象功能需要配置账号池，待实现');
-      break;
-
-    case 'batch-infer':
-      if (currentNovelId) {
-        try {
-          await api(`/api/shots/batch-infer?novelId=${currentNovelId}`, { method: 'POST' });
-          notify('已加入批量推理队列');
-          renderStory();
-        } catch (e) {
-          notify('操作失败');
-        }
-      }
-      break;
-
-    case 'batch-generate':
-      if (currentNovelId) {
-        try {
-          await api(`/api/shots/batch-generate?novelId=${currentNovelId}`, { method: 'POST' });
-          notify('已加入批量生图队列');
-          renderStory();
-        } catch (e) {
-          notify('操作失败');
-        }
-      }
       break;
 
     case 'batch':
@@ -1386,8 +1569,27 @@ async function openPresetPanel() {
     </div>
     <div class="side-panel-body" id="preset-panel-body">
       <div class="sp-block">
-        <div class="sp-block-title">剧情梗概</div>
+        <div class="sp-plot-title-row">
+          <div class="sp-block-title">剧情梗概</div>
+          <button class="btn-sm teal" data-action="infer-plot-summary" id="btn-infer-plot-summary">推理剧情梗概</button>
+        </div>
         <textarea id="preset-plot-summary" class="sp-plot" placeholder="**剧情梗概：** 概括本书主线与人物关系，供后续分镜推理参考…">${escapeHtml(preset.plotSummary || '')}</textarea>
+        <details class="sp-prompt-cfg">
+          <summary class="sp-prompt-cfg-label"><span>剧情推理提示词模板</span><span class="sp-prompt-hint">占位符：{小说完整内容}</span></summary>
+          <textarea id="preset-plot-prompt-template" class="sp-plot sp-prompt-template" placeholder="请输入剧情推理提示词模板...">${escapeHtml(preset.plotPromptTemplate || '')}</textarea>
+        </details>
+        <details class="sp-prompt-cfg">
+          <summary class="sp-prompt-cfg-label"><span>角色推理提示词模板</span><span class="sp-prompt-hint">占位符：{剧情梗概推理结果}、{小说内容}</span></summary>
+          <textarea id="preset-character-prompt-template" class="sp-plot sp-prompt-template sp-prompt-template-lg" placeholder="请输入角色推理提示词模板...">${escapeHtml(preset.characterPromptTemplate || '')}</textarea>
+        </details>
+        <details class="sp-prompt-cfg">
+          <summary class="sp-prompt-cfg-label"><span>场景推理提示词模板</span><span class="sp-prompt-hint">占位符：{剧情梗概}、{小说内容}</span></summary>
+          <textarea id="preset-scene-prompt-template" class="sp-plot sp-prompt-template sp-prompt-template-lg" placeholder="请输入场景推理提示词模板...">${escapeHtml(preset.scenePromptTemplate || '')}</textarea>
+        </details>
+        <details class="sp-prompt-cfg">
+          <summary class="sp-prompt-cfg-label"><span>道具推理提示词模板</span><span class="sp-prompt-hint">占位符：{剧情梗概}、{小说内容}</span></summary>
+          <textarea id="preset-prop-prompt-template" class="sp-plot sp-prompt-template sp-prompt-template-lg" placeholder="请输入道具推理提示词模板...">${escapeHtml(preset.propPromptTemplate || '')}</textarea>
+        </details>
       </div>
       <div class="sp-block">
         <div class="sp-block-head">
@@ -1399,7 +1601,7 @@ async function openPresetPanel() {
             <button class="sp-tab" data-tab="prop" data-action="switch-preset-tab">道具</button>
           </div>
         </div>
-        <div class="sp-section" data-section="all">
+        <div class="sp-section active" data-section="all">
           <div class="preset-list" id="preset-all">${allItems || '<div class="sp-empty">暂无预设，切换到各分类添加或智能生成</div>'}</div>
         </div>
         <div class="sp-section" data-section="character">
@@ -1423,11 +1625,21 @@ async function openPresetPanel() {
       <button class="btn-sm" data-action="smart-character">智能角色</button>
       <button class="btn-sm" data-action="smart-scene">智能场景</button>
       <button class="btn-sm" data-action="smart-prop">智能道具</button>
+      <button class="btn-sm gold" data-action="preset-batch-image">一键形象</button>
       <span class="sp-footer-spacer"></span>
       <button class="btn" data-action="close-preset-panel">取消</button>
       <button class="btn gold" data-action="save-preset">保存预设</button>
     </div>`;
   updatePresetSelectedCount();
+}
+
+function activatePresetTab(tabName) {
+  document.querySelectorAll('.sp-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('#preset-panel .sp-section').forEach(section => {
+    section.classList.toggle('active', section.dataset.section === tabName);
+  });
+  const body = document.getElementById('preset-panel-body');
+  if (body) body.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function closePresetPanel() {
@@ -1501,6 +1713,12 @@ async function openPresetEditModal(type, name, desc, cardEl, targetList = null) 
     `<option value="${s.id}">${escapeHtml(s.name)}</option>`
   ).join('');
 
+  const existingImageUrls = parsePresetCardImageUrls(cardEl);
+  const existingImageUrl = cardEl?.dataset.imageUrl
+    || cardEl?.querySelector('.preset-card-thumb')?.getAttribute('src')
+    || existingImageUrls[existingImageUrls.length - 1]
+    || '';
+
   modalRoot.innerHTML = `
     <div class="modal-back preset-edit-back">
       <div class="modal preset-edit-modal">
@@ -1541,10 +1759,16 @@ async function openPresetEditModal(type, name, desc, cardEl, targetList = null) 
           </div>
           <div class="preset-edit-right">
             <div class="preset-edit-image-preview">
-              <div class="preset-edit-image-empty">
+              ${existingImageUrl
+                ? `<img class="preset-edit-image" src="${escapeHtml(existingImageUrl)}" alt="已生成图片" />`
+                : `<div class="preset-edit-image-empty">
                 点击「生成图片」预览效果
-              </div>
+              </div>`}
+              <button class="preset-edit-nav prev" data-action="preset-image-prev" title="上一张">‹</button>
+              <button class="preset-edit-nav next" data-action="preset-image-next" title="下一张">›</button>
+              <div class="preset-edit-image-counter"></div>
             </div>
+            <div class="preset-edit-image-gallery" id="preset-edit-gallery"></div>
             <button class="preset-edit-generate-btn" data-action="generate-preset-image">生成图片</button>
           </div>
         </div>
@@ -1561,7 +1785,10 @@ async function openPresetEditModal(type, name, desc, cardEl, targetList = null) 
     modal._editingCard = cardEl;
     modal._targetList = targetList;
     modal._presetType = type;
+    modal._generatedImageUrl = existingImageUrl;
+    modal._imageUrls = existingImageUrls;
     modal.dataset.originalName = name;
+    renderPresetEditPreview(modal);
 
     // 回填类型专属字段（编辑模式）
     (TYPE_FIELD_LABELS[type] || []).forEach(def => {
@@ -1698,8 +1925,12 @@ function buildPresetPrompt(type, name, desc, modal, customPrompt) {
 
 function renderPresetItem(item, type) {
   const label = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
-  return `<div class="preset-card" data-type="${type}">
+  const imageUrls = Array.isArray(item.imageUrls) ? item.imageUrls.filter(Boolean) : [];
+  const mainImageUrl = item.imageUrl || imageUrls[imageUrls.length - 1] || '';
+  if (mainImageUrl && !imageUrls.includes(mainImageUrl)) imageUrls.push(mainImageUrl);
+  return `<div class="preset-card" data-type="${type}" data-image-url="${escapeHtml(mainImageUrl)}" data-image-urls="${escapeHtml(JSON.stringify(imageUrls))}">
     <input type="checkbox" class="preset-check" onchange="updatePresetSelectedCount()" />
+    ${mainImageUrl ? `<img class="preset-card-thumb" src="${escapeHtml(mainImageUrl)}" alt="" data-action="edit-preset-item" data-type="${type}" title="共 ${imageUrls.length} 张图，点击查看/切换" style="cursor:pointer" />` : ''}
     <div class="preset-card-main">
       <div class="preset-card-title">${escapeHtml(item.name || '未命名')}</div>
       <div class="preset-card-desc">${escapeHtml(item.description || '暂无描述')}</div>
@@ -1712,11 +1943,371 @@ function renderPresetItem(item, type) {
   </div>`;
 }
 
+function presetItemKey(card) {
+  const type = card.dataset.type || '';
+  const name = card.querySelector('.preset-card-title')?.textContent?.trim() || '';
+  const desc = card.querySelector('.preset-card-desc')?.textContent?.trim() || '';
+  return `${type}\u0000${name}\u0000${desc}`;
+}
+
+function syncPresetCardCheck(source) {
+  const card = source.closest('.preset-card');
+  if (!card) return;
+  const key = presetItemKey(card);
+  document.querySelectorAll('#preset-panel-body .preset-card').forEach(other => {
+    if (presetItemKey(other) !== key) return;
+    const cb = other.querySelector('.preset-check');
+    if (cb) cb.checked = source.checked;
+  });
+}
+
+function collectSelectedPresetItems() {
+  const map = new Map();
+  document.querySelectorAll('#preset-panel-body .preset-check:checked').forEach(cb => {
+    const card = cb.closest('.preset-card');
+    if (!card) return;
+    const type = card.dataset.type || '';
+    const name = card.querySelector('.preset-card-title')?.textContent?.trim() || '';
+    const description = card.querySelector('.preset-card-desc')?.textContent?.trim() || '';
+    if (!type || !name) return;
+    const key = `${type}\u0000${name}\u0000${description}`;
+    if (!map.has(key)) {
+      map.set(key, {
+        type,
+        name,
+        description,
+        imageUrl: card.dataset.imageUrl || ''
+      });
+    }
+  });
+  return Array.from(map.values());
+}
+
 function updatePresetSelectedCount() {
   const el = document.getElementById('preset-selected-count');
   if (!el) return;
-  const checked = document.querySelectorAll('#preset-panel-body .preset-check:checked').length;
-  el.textContent = checked;
+  el.textContent = collectSelectedPresetItems().length;
+}
+
+// ========== 一键形象弹窗 ==========
+async function openPresetBatchImageModal() {
+  if (!currentNovelId) { notify('请先选择小说'); return; }
+  const items = collectSelectedPresetItems();
+  if (!items.length) {
+    notify('请先勾选要生成形象的角色/场景/道具');
+    return;
+  }
+
+  let styles = [];
+  let models = [];
+  let setting = {};
+  try { styles = await api('/api/styles'); } catch (e) {}
+  try { models = await api('/api/gateway/models?capability=IMAGE_GEN'); } catch (e) {}
+  try { setting = await api(`/api/comic-settings?novelId=${currentNovelId}`); } catch (e) {}
+
+  if (!models || models.length === 0) {
+    notify('暂无可用生图模型，请先检查网关模型配置');
+    return;
+  }
+
+  const defaultModelId = models.some(m => m.id === setting.imageModelId)
+    ? setting.imageModelId
+    : models[0].id;
+  const defaultStyleId = styles.some(s => String(s.id) === String(setting.artStyleId))
+    ? String(setting.artStyleId)
+    : '';
+  const defaultStyle = styles.find(s => String(s.id) === defaultStyleId);
+  const ratios = [
+    { value: '9:16', label: '9:16 竖版' },
+    { value: '4:3', label: '4:3 横版' },
+    { value: '1:1', label: '1:1 方形' }
+  ];
+  const defaultRatio = ratios.some(r => r.value === setting.aspectRatio)
+    ? setting.aspectRatio
+    : '9:16';
+
+  const typeLabel = t => t === 'character' ? '角色' : t === 'scene' ? '场景' : '道具';
+  const styleOptions = [
+    `<label class="pim-option"><input type="radio" name="pim-style" value="" ${defaultStyleId ? '' : 'checked'} /><span>不使用画风</span></label>`,
+    ...styles.map(s => `<label class="pim-option"><input type="radio" name="pim-style" value="${s.id}" ${String(s.id) === defaultStyleId ? 'checked' : ''} /><span>${escapeHtml(s.name || '未命名')}</span></label>`)
+  ].join('');
+  const modelOptions = models.map(m =>
+    `<label class="pim-option"><input type="radio" name="pim-model" value="${escapeHtml(m.id)}" ${m.id === defaultModelId ? 'checked' : ''} /><span>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}</span></label>`
+  ).join('');
+  const ratioOptions = ratios.map(r =>
+    `<label class="pim-option"><input type="radio" name="pim-ratio" value="${r.value}" ${r.value === defaultRatio ? 'checked' : ''} /><span>${r.label}</span></label>`
+  ).join('');
+
+  modalRoot.innerHTML = `
+    <div class="modal-back preset-image-back">
+      <div class="modal preset-image-modal">
+        <div class="preset-edit-header">
+          <h3>一键形象 <small>已勾选 ${items.length} 项</small></h3>
+          <button class="side-panel-close" data-close>×</button>
+        </div>
+        <div class="pim-body">
+          <div class="pim-selected">
+            ${items.map(it => `<span class="pim-chip">${typeLabel(it.type)} · ${escapeHtml(it.name)}</span>`).join('')}
+          </div>
+          <div class="pim-section">
+            <div class="pim-label">画风</div>
+            <div class="pim-options">${styleOptions}</div>
+          </div>
+          <div class="pim-section">
+            <div class="pim-label">生图模型</div>
+            <div class="pim-options">${modelOptions}</div>
+          </div>
+          <div class="pim-section">
+            <div class="pim-label">图片比例</div>
+            <div class="pim-options">${ratioOptions}</div>
+          </div>
+          <div class="pim-section">
+            <div class="pim-label">画风提示词 <small>可编辑，将追加到每个条目描述后</small></div>
+            <textarea id="preset-image-style-prompt" class="sp-plot" placeholder="选择画风后会自动填充，也可以直接手动编辑...">${escapeHtml(defaultStyle?.description || '')}</textarea>
+          </div>
+          <div class="pim-progress" id="preset-image-progress"></div>
+        </div>
+        <div class="preset-edit-footer">
+          <button class="btn" data-close>关闭</button>
+          <button class="btn gold" data-action="run-preset-batch-image">开始生成</button>
+        </div>
+      </div>
+    </div>`;
+
+  const modal = modalRoot.querySelector('.preset-image-modal');
+  if (modal) {
+    modal._items = items;
+    modal._styles = styles;
+    modal._running = false;
+  }
+}
+
+function parsePresetCardImageUrls(card) {
+  const urls = [];
+  if (card?.dataset.imageUrls) {
+    try {
+      const parsed = JSON.parse(card.dataset.imageUrls);
+      if (Array.isArray(parsed)) {
+        parsed.forEach(u => { if (u && !urls.includes(u)) urls.push(u); });
+      }
+    } catch (e) {}
+  }
+  const main = card?.dataset.imageUrl
+    || card?.querySelector('.preset-card-thumb')?.getAttribute('src')
+    || '';
+  if (main && !urls.includes(main)) urls.push(main);
+  return urls;
+}
+
+function renderPresetEditPreview(modal) {
+  if (!modal) return;
+  const preview = modal.querySelector('.preset-edit-image-preview');
+  if (!preview) return;
+  const urls = modal._imageUrls || [];
+  const main = modal._generatedImageUrl || '';
+  preview.querySelectorAll('img, .preset-edit-image-empty').forEach(el => el.remove());
+  if (main) {
+    const img = document.createElement('img');
+    img.className = 'preset-edit-image';
+    img.src = main;
+    img.alt = '已生成图片';
+    preview.insertBefore(img, preview.firstChild);
+  } else {
+    const empty = document.createElement('div');
+    empty.className = 'preset-edit-image-empty';
+    empty.textContent = '点击「生成图片」预览效果';
+    preview.insertBefore(empty, preview.firstChild);
+  }
+  let counter = preview.querySelector('.preset-edit-image-counter');
+  if (!counter) {
+    counter = document.createElement('div');
+    counter.className = 'preset-edit-image-counter';
+    preview.appendChild(counter);
+  }
+  const idx = urls.indexOf(main);
+  counter.textContent = urls.length ? `${idx >= 0 ? idx + 1 : 1} / ${urls.length}` : '';
+  counter.style.display = urls.length ? 'block' : 'none';
+  const showNav = urls.length > 1;
+  preview.querySelectorAll('.preset-edit-nav').forEach(btn => {
+    btn.style.display = showNav ? 'flex' : 'none';
+  });
+  renderPresetEditGallery(modal);
+}
+
+async function switchPresetImageStep(modal, delta) {
+  if (!modal) return;
+  const urls = modal._imageUrls || [];
+  if (urls.length <= 1) return;
+  let idx = urls.indexOf(modal._generatedImageUrl);
+  if (idx < 0) idx = 0;
+  const nextIdx = (idx + delta + urls.length) % urls.length;
+  const imageUrl = urls[nextIdx];
+  const type = modal._presetType || 'character';
+  const matchName = modal.dataset.originalName
+    || modal.querySelector('#preset-edit-name')?.value?.trim() || '';
+  const navBtns = modal.querySelectorAll('.preset-edit-nav');
+  navBtns.forEach(b => { b.disabled = true; });
+  try {
+    const res = await api('/api/presets/select-image', {
+      method: 'POST',
+      body: JSON.stringify({
+        novelId: currentNovelId,
+        type: type.toUpperCase(),
+        name: matchName,
+        imageUrl
+      })
+    });
+    modal._generatedImageUrl = res.imageUrl || imageUrl;
+    if (res.imageUrls && res.imageUrls.length) modal._imageUrls = res.imageUrls;
+    renderPresetEditPreview(modal);
+    updatePresetCardImageByName(type, matchName, modal._generatedImageUrl, modal._imageUrls);
+  } catch (e) {
+    notify('切换图片失败: ' + e.message);
+  } finally {
+    navBtns.forEach(b => { b.disabled = false; });
+  }
+}
+
+function renderPresetEditGallery(modal) {
+  const gallery = modal?.querySelector('#preset-edit-gallery');
+  if (!gallery) return;
+  const urls = modal._imageUrls || [];
+  const main = modal._generatedImageUrl || '';
+  if (!urls.length) {
+    gallery.innerHTML = '';
+    gallery.style.display = 'none';
+    return;
+  }
+  gallery.style.display = 'flex';
+  gallery.innerHTML = urls.map(url =>
+    `<img class="preset-edit-gallery-item ${url === main ? 'selected' : ''}" src="${escapeHtml(url)}" alt="" data-action="select-preset-image" data-url="${escapeHtml(url)}" title="点击设为主图" />`
+  ).join('');
+}
+
+function applyPresetCardImage(card, imageUrl, imageUrls) {
+  const urls = Array.isArray(imageUrls) ? imageUrls.filter(Boolean) : parsePresetCardImageUrls(card);
+  if (imageUrl && !urls.includes(imageUrl)) urls.push(imageUrl);
+  card.dataset.imageUrl = imageUrl || '';
+  card.dataset.imageUrls = JSON.stringify(urls);
+  if (!imageUrl) return;
+  let img = card.querySelector('.preset-card-thumb');
+  if (!img) {
+    img = document.createElement('img');
+    img.className = 'preset-card-thumb';
+    img.alt = '';
+    img.dataset.action = 'edit-preset-item';
+    img.dataset.type = card.dataset.type || '';
+    img.title = '点击查看/切换图片';
+    img.style.cursor = 'pointer';
+    const main = card.querySelector('.preset-card-main');
+    if (main) card.insertBefore(img, main); else card.appendChild(img);
+  }
+  img.src = imageUrl;
+  img.title = `共 ${urls.length} 张图`;
+}
+
+function updatePresetCardImageByName(type, name, imageUrl, imageUrls) {
+  document.querySelectorAll(`.preset-card[data-type="${type}"]`).forEach(card => {
+    const title = card.querySelector('.preset-card-title')?.textContent?.trim() || '';
+    if (title !== name) return;
+    applyPresetCardImage(card, imageUrl, imageUrls);
+  });
+}
+
+function updatePresetCardImage(type, name, description, imageUrl, imageUrls) {
+  document.querySelectorAll(`.preset-card[data-type="${type}"]`).forEach(card => {
+    const title = card.querySelector('.preset-card-title')?.textContent?.trim() || '';
+    const desc = card.querySelector('.preset-card-desc')?.textContent?.trim() || '';
+    if (title !== name || desc !== description) return;
+    applyPresetCardImage(card, imageUrl, imageUrls);
+  });
+}
+
+async function runPresetBatchImageGeneration(target) {
+  const modal = modalRoot.querySelector('.preset-image-modal');
+  if (!modal || modal._running) return;
+  const items = modal._items || [];
+  if (!items.length) { notify('没有可生成的条目'); return; }
+
+  const modelId = modal.querySelector('input[name="pim-model"]:checked')?.value || '';
+  if (!modelId) { notify('请选择生图模型'); return; }
+  const aspectRatio = modal.querySelector('input[name="pim-ratio"]:checked')?.value || '9:16';
+  const stylePrompt = modal.querySelector('#preset-image-style-prompt')?.value?.trim() || '';
+
+  modal._running = true;
+  const originalLabel = target.textContent;
+  target.disabled = true;
+  target.textContent = '生成中...';
+
+  const progress = modal.querySelector('#preset-image-progress');
+  progress.innerHTML = items.map((it, i) =>
+    `<div class="pim-progress-row" data-index="${i}">
+      <span class="pim-progress-name">${it.type === 'character' ? '角色' : it.type === 'scene' ? '场景' : '道具'} · ${escapeHtml(it.name)}</span>
+      <span class="pim-progress-status">等待中</span>
+    </div>`
+  ).join('');
+
+  let success = 0;
+  let failed = 0;
+  try {
+    // 先保存当前预设，确保刚编辑/推理出的条目不丢失
+    await api('/api/presets', {
+      method: 'POST',
+      body: JSON.stringify(collectPresetPayload())
+    });
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const row = progress.querySelector(`.pim-progress-row[data-index="${i}"]`);
+      const statusEl = row?.querySelector('.pim-progress-status');
+      if (statusEl) {
+        statusEl.textContent = '生成中...';
+        statusEl.className = 'pim-progress-status running';
+      }
+      notify(`正在生成 ${i + 1}/${items.length}：${item.name}`);
+      try {
+        const res = await api('/api/presets/generate-image', {
+          method: 'POST',
+          body: JSON.stringify({
+            novelId: currentNovelId,
+            type: item.type,
+            name: item.name,
+            description: item.description,
+            imageModelId: modelId,
+            aspectRatio,
+            stylePrompt
+          })
+        });
+        item.imageUrl = res.imageUrl;
+        item.imageUrls = res.imageUrls || (item.imageUrls || []).concat(res.imageUrl);
+        updatePresetCardImage(item.type, item.name, item.description, res.imageUrl, item.imageUrls);
+        if (statusEl) {
+          statusEl.textContent = '已完成';
+          statusEl.className = 'pim-progress-status done';
+        }
+        success++;
+      } catch (err) {
+        if (statusEl) {
+          statusEl.textContent = '失败: ' + err.message;
+          statusEl.className = 'pim-progress-status fail';
+        }
+        failed++;
+      }
+    }
+
+    if (success > 0) {
+      await autoSavePresets();
+    }
+    notify(`一键形象完成：成功 ${success} 项${failed ? `，失败 ${failed} 项` : ''}`);
+  } catch (err) {
+    notify('一键形象失败: ' + err.message);
+  } finally {
+    modal._running = false;
+    if (document.body.contains(target)) {
+      target.disabled = false;
+      target.textContent = originalLabel;
+    }
+  }
 }
 
 // ========== 漫画设置弹窗 ==========
@@ -1725,15 +2316,14 @@ async function openComicSettings() {
   let setting = {};
   try { setting = await api(`/api/comic-settings?novelId=${currentNovelId}`); } catch (e) {}
 
-  let accounts = [];
-  try { accounts = await api('/api/accounts'); } catch (e) {}
+  let textModels = [];
+  let imageModels = [];
+  try { textModels = await api('/api/gateway/models?capability=CHAT'); } catch (e) {}
+  try { imageModels = await api('/api/gateway/models?capability=IMAGE_GEN'); } catch (e) {}
   let styles = [];
   try { styles = await api('/api/styles'); } catch (e) {}
   let prompts = [];
   try { prompts = await api('/api/prompts'); } catch (e) {}
-
-  const textAccounts = accounts.filter(a => (a.capabilities || []).includes('TEXT'));
-  const imageAccounts = accounts.filter(a => (a.capabilities || []).includes('IMAGE'));
 
   modalRoot.innerHTML = `
     <div class="modal-back">
@@ -1749,13 +2339,13 @@ async function openComicSettings() {
           <div class="field"><label>文本推理模型</label>
             <select id="comic-text-model">
               <option value="">-- 选择文本模型 --</option>
-              ${textAccounts.map(a => `<option value="${a.id}" ${setting.textModelId == a.id ? 'selected' : ''}>${escapeHtml(a.displayName || a.name || '')}</option>`).join('')}
+              ${textModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.textModelId === m.id ? 'selected' : ''}>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>图片推理模型</label>
             <select id="comic-image-model">
               <option value="">-- 选择图片模型 --</option>
-              ${imageAccounts.map(a => `<option value="${a.id}" ${setting.imageModelId == a.id ? 'selected' : ''}>${escapeHtml(a.displayName || a.name || '')}</option>`).join('')}
+              ${imageModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.imageModelId === m.id ? 'selected' : ''}>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>默认画风</label>
@@ -1830,7 +2420,9 @@ function collectPresetItems(type) {
 
     const name = editNameInput?.value || titleDiv?.textContent || '';
     const desc = editDescInput?.value || descDiv?.textContent || '';
-    if (name.trim()) items.push({ name: name.trim(), description: desc.trim(), type: type.toUpperCase(), imageUrl: '' });
+    const imageUrl = el.dataset.imageUrl || el.querySelector('.preset-card-thumb')?.getAttribute('src') || '';
+    const imageUrls = parsePresetCardImageUrls(el);
+    if (name.trim()) items.push({ name: name.trim(), description: desc.trim(), type: type.toUpperCase(), imageUrl, imageUrls });
   });
   return items;
 }
@@ -1839,16 +2431,26 @@ function collectPresetItems(type) {
  * 自动保存预设数据（删除/编辑等操作后自动调用）
  * 静默保存，失败时仅显示提示
  */
+function collectPresetPayload() {
+  return {
+    novelId: currentNovelId,
+    plotSummary: document.querySelector('#preset-plot-summary')?.value || '',
+    plotPromptTemplate: document.querySelector('#preset-plot-prompt-template')?.value || '',
+    characterPromptTemplate: document.querySelector('#preset-character-prompt-template')?.value || '',
+    scenePromptTemplate: document.querySelector('#preset-scene-prompt-template')?.value || '',
+    propPromptTemplate: document.querySelector('#preset-prop-prompt-template')?.value || '',
+    characters: collectPresetItems('character'),
+    scenes: collectPresetItems('scene'),
+    props: collectPresetItems('prop')
+  };
+}
+
 async function autoSavePresets() {
   if (!currentNovelId) return;
   try {
-    const plotSummary = document.querySelector('#preset-plot-summary')?.value || '';
-    const characters = collectPresetItems('character');
-    const scenes = collectPresetItems('scene');
-    const props = collectPresetItems('prop');
     await api('/api/presets', {
       method: 'POST',
-      body: JSON.stringify({ novelId: currentNovelId, plotSummary, characters, scenes, props })
+      body: JSON.stringify(collectPresetPayload())
     });
   } catch (e) {
     notify('自动保存失败: ' + e.message);

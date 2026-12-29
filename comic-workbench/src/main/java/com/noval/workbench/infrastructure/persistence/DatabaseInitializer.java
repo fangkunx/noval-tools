@@ -1,12 +1,15 @@
 package com.noval.workbench.infrastructure.persistence;
 
+import com.noval.workbench.domain.model.ShotState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.PostConstruct;
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -20,7 +23,7 @@ public class DatabaseInitializer {
     private static final Logger log = LoggerFactory.getLogger(DatabaseInitializer.class);
     private final DataSource dataSource;
 
-    public DatabaseInitializer(DataSource dataSource) {
+    public DatabaseInitializer(@Qualifier("dataSource") DataSource dataSource) {
         this.dataSource = dataSource;
     }
 
@@ -76,7 +79,8 @@ public class DatabaseInitializer {
                     "tags TEXT, " +
                     "state TEXT DEFAULT 'PENDING', " +
                     "main_image_url TEXT, " +
-                    "alt_image_urls TEXT)");
+                    "alt_image_urls TEXT, " +
+                    "error_message TEXT)");
 
             stmt.execute("CREATE TABLE IF NOT EXISTS asset (" +
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
@@ -91,6 +95,10 @@ public class DatabaseInitializer {
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "novel_id INTEGER, " +
                     "plot_summary TEXT, " +
+                    "plot_prompt_template TEXT, " +
+                    "character_prompt_template TEXT, " +
+                    "scene_prompt_template TEXT, " +
+                    "prop_prompt_template TEXT, " +
                     "characters TEXT, " +
                     "scenes TEXT, " +
                     "props TEXT)");
@@ -108,6 +116,24 @@ public class DatabaseInitializer {
             // 兼容旧表：添加新列（如果不存在）
             addColumnIfNotExists(conn, "shot", "main_image_url", "TEXT");
             addColumnIfNotExists(conn, "shot", "alt_image_urls", "TEXT");
+            addColumnIfNotExists(conn, "shot", "error_message", "TEXT");
+            addColumnIfNotExists(conn, "preset", "plot_prompt_template", "TEXT");
+            addColumnIfNotExists(conn, "preset", "character_prompt_template", "TEXT");
+            addColumnIfNotExists(conn, "preset", "scene_prompt_template", "TEXT");
+            addColumnIfNotExists(conn, "preset", "prop_prompt_template", "TEXT");
+
+            // 启动恢复：上次运行残留的进行中任务统一标记为失败，允许重新提交
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE shot SET state = ?, error_message = ? WHERE state IN (?, ?)")) {
+                ps.setString(1, ShotState.FAILED.name());
+                ps.setString(2, "服务重启，任务中断");
+                ps.setString(3, ShotState.INFERRING.name());
+                ps.setString(4, ShotState.GENERATING.name());
+                int count = ps.executeUpdate();
+                if (count > 0) {
+                    log.info("已将 {} 个中断的分镜任务标记为失败", count);
+                }
+            }
         }
     }
 

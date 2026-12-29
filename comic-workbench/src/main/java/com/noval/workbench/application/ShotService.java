@@ -1,14 +1,15 @@
 package com.noval.workbench.application;
 
+import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.model.Novel;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
+import com.noval.workbench.domain.repository.ComicSettingRepository;
 import com.noval.workbench.domain.repository.NovelRepository;
 import com.noval.workbench.domain.repository.ShotRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.regex.Pattern;
@@ -21,6 +22,9 @@ public class ShotService {
 
     private final ShotRepository shotRepository;
     private final NovelRepository novelRepository;
+    private final ComicSettingRepository comicSettingRepository;
+    private final GatewayModelCatalogService modelCatalogService;
+    private final ShotTaskRunner shotTaskRunner;
 
     /** 匹配行首的序号，如 "1."、"1)"、"【1】"、"第1章"、"001 " 等 */
     private static final Pattern LEADING_NUMBER = Pattern.compile(
@@ -31,9 +35,16 @@ public class ShotService {
             "\\d{1,4}\\s+)"
     );
 
-    public ShotService(ShotRepository shotRepository, NovelRepository novelRepository) {
+    public ShotService(ShotRepository shotRepository,
+                       NovelRepository novelRepository,
+                       ComicSettingRepository comicSettingRepository,
+                       GatewayModelCatalogService modelCatalogService,
+                       ShotTaskRunner shotTaskRunner) {
         this.shotRepository = shotRepository;
         this.novelRepository = novelRepository;
+        this.comicSettingRepository = comicSettingRepository;
+        this.modelCatalogService = modelCatalogService;
+        this.shotTaskRunner = shotTaskRunner;
     }
 
     public List<Shot> listByNovelId(Long novelId) {
@@ -73,6 +84,7 @@ public class ShotService {
                 .altImageUrls(shot.getAltImageUrls())
                 .tags(shot.getTags())
                 .state(shot.getState())
+                .errorMessage(shot.getErrorMessage())
                 .build());
     }
 
@@ -101,61 +113,119 @@ public class ShotService {
                 .altImageUrls(shot.getAltImageUrls())
                 .tags(shot.getTags())
                 .state(shot.getState())
+                .errorMessage(shot.getErrorMessage())
                 .build());
     }
 
-    public void batchInfer(Long novelId, String scope, int page, int size) {
-        List<Shot> shots;
-        if ("page".equals(scope) && size > 0) {
-            int offset = (page - 1) * size;
-            shots = shotRepository.findByNovelIdPaged(novelId, offset, size);
-        } else {
-            shots = shotRepository.findByNovelId(novelId);
-        }
+    /**
+     * 提交批量推理：先校验漫画设置中的文本模型，再原子抢占 PENDING/FAILED 分镜并异步执行。
+     *
+     * @return 本次成功提交的分镜数量
+     */
+    public int batchInfer(Long novelId, String scope, int page, int size) {
+        ComicSetting setting = comicSettingRepository.findByNovelId(novelId).orElse(null);
+        String modelId = setting != null ? setting.getTextModelId() : null;
+        modelCatalogService.requireChatModel(modelId);
+        String resolvedModelId = modelId.trim();
+
+        List<Shot> shots = listByScope(novelId, scope, page, size);
+        int submitted = 0;
         for (Shot shot : shots) {
-            if (shot.getState() == ShotState.PENDING) {
-                Shot updated = Shot.builder()
-                        .id(shot.getId())
-                        .novelId(shot.getNovelId())
-                        .sequence(shot.getSequence())
-                        .originalText(shot.getOriginalText())
-                        .sceneDescription(shot.getSceneDescription())
-                        .promptText(shot.getPromptText())
-                        .mainImageUrl(shot.getMainImageUrl())
-                        .altImageUrls(shot.getAltImageUrls())
-                        .tags(shot.getTags())
-                        .state(ShotState.INFERRING)
-                        .build();
-                shotRepository.save(updated);
+            if (shot.getState() != ShotState.PENDING && shot.getState() != ShotState.FAILED) {
+                continue;
+            }
+            if (shotRepository.claimForInference(shot.getId()) > 0) {
+                shotTaskRunner.submitInference(shot.getId(), resolvedModelId);
+                submitted++;
             }
         }
+        return submitted;
     }
 
-    public void batchGenerate(Long novelId, String scope, int page, int size) {
-        List<Shot> shots;
-        if ("page".equals(scope) && size > 0) {
-            int offset = (page - 1) * size;
-            shots = shotRepository.findByNovelIdPaged(novelId, offset, size);
-        } else {
-            shots = shotRepository.findByNovelId(novelId);
-        }
+    /**
+     * 提交批量生图：先校验漫画设置中的图片模型，再原子抢占 INFERRED/FAILED 且 promptText 非空的分镜并异步执行。
+     *
+     * @return 本次成功提交的分镜数量
+     */
+    public int batchGenerate(Long novelId, String scope, int page, int size) {
+        ComicSetting setting = comicSettingRepository.findByNovelId(novelId).orElse(null);
+        String modelId = setting != null ? setting.getImageModelId() : null;
+        modelCatalogService.requireImageModel(modelId);
+        String resolvedModelId = modelId.trim();
+
+        List<Shot> shots = listByScope(novelId, scope, page, size);
+        int submitted = 0;
         for (Shot shot : shots) {
-            if (shot.getState() == ShotState.INFERRED) {
-                Shot updated = Shot.builder()
-                        .id(shot.getId())
-                        .novelId(shot.getNovelId())
-                        .sequence(shot.getSequence())
-                        .originalText(shot.getOriginalText())
-                        .sceneDescription(shot.getSceneDescription())
-                        .promptText(shot.getPromptText())
-                        .mainImageUrl(shot.getMainImageUrl())
-                        .altImageUrls(shot.getAltImageUrls())
-                        .tags(shot.getTags())
-                        .state(ShotState.GENERATING)
-                        .build();
-                shotRepository.save(updated);
+            if (shot.getState() != ShotState.INFERRED && shot.getState() != ShotState.FAILED) {
+                continue;
+            }
+            String promptText = shot.getPromptText();
+            if (promptText == null || promptText.trim().isEmpty()) {
+                continue;
+            }
+            if (shotRepository.claimForGeneration(shot.getId()) > 0) {
+                shotTaskRunner.submitGeneration(shot.getId(), resolvedModelId);
+                submitted++;
             }
         }
+        return submitted;
+    }
+
+    /**
+     * 提交单个分镜推理：校验漫画设置中的文本模型，原子抢占该分镜后异步执行。
+     *
+     * @return 成功提交返回 1，当前状态不可提交返回 0
+     */
+    public int inferSingle(Long shotId) {
+        Optional<Shot> opt = shotRepository.findById(shotId);
+        if (!opt.isPresent()) {
+            throw new IllegalArgumentException("分镜不存在: " + shotId);
+        }
+        Shot shot = opt.get();
+        ComicSetting setting = comicSettingRepository.findByNovelId(shot.getNovelId()).orElse(null);
+        String modelId = setting != null ? setting.getTextModelId() : null;
+        modelCatalogService.requireChatModel(modelId);
+        if (shotRepository.claimForInference(shotId) > 0) {
+            shotTaskRunner.submitInference(shotId, modelId.trim());
+            return 1;
+        }
+        return 0;
+    }
+
+    /**
+     * 提交单个分镜生图：校验漫画设置中的图片模型，原子抢占该分镜后异步执行。
+     *
+     * @return 成功提交返回 1，当前状态不可提交返回 0
+     */
+    public int generateSingle(Long shotId) {
+        Optional<Shot> opt = shotRepository.findById(shotId);
+        if (!opt.isPresent()) {
+            throw new IllegalArgumentException("分镜不存在: " + shotId);
+        }
+        Shot shot = opt.get();
+        ComicSetting setting = comicSettingRepository.findByNovelId(shot.getNovelId()).orElse(null);
+        String modelId = setting != null ? setting.getImageModelId() : null;
+        modelCatalogService.requireImageModel(modelId);
+        String promptText = shot.getPromptText();
+        if (promptText == null || promptText.trim().isEmpty()) {
+            throw new IllegalArgumentException("该分镜尚未生成图片描述词，请先推理");
+        }
+        if (shotRepository.claimForGeneration(shotId) > 0) {
+            shotTaskRunner.submitGeneration(shotId, modelId.trim());
+            return 1;
+        }
+        return 0;
+    }
+
+    private List<Shot> listByScope(Long novelId, String scope, int page, int size) {
+        if ("page".equals(scope) && size > 0) {
+            int offset = (page - 1) * size;
+            if (offset < 0) {
+                offset = 0;
+            }
+            return shotRepository.findByNovelIdPaged(novelId, offset, size);
+        }
+        return shotRepository.findByNovelId(novelId);
     }
 
     /**

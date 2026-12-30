@@ -36,9 +36,10 @@ import org.springframework.web.bind.annotation.*;
         "  - nano-banana-2.1\n" +
         "  - nano-banana-pro, nano-banana-pro-vt, nano-banana-pro-cl\n" +
         "  - nano-banana-pro-vip, nano-banana-pro-4k-vip\n" +
-        "- **KL**: dall-e-3, dall-e-2, gpt-image-1, flux-pro, flux-dev, flux-schnell\n\n" +
+        "- **KL**: dall-e-3, dall-e-2, gpt-image-1, gpt-image-2, gpt-image-2.5 (及 flare/sunburst/4k), " +
+        "gpt-image-2.6 (及 flare/sunburst/4k), flux-pro, flux-dev, flux-schnell\n\n" +
         "**图生图模型 (KL):**\n" +
-        "- gpt-image-1, flux-pro, flux-dev, flux-schnell")
+        "- gpt-image-1, gpt-image-2, gpt-image-2.5/2.6 系列（multipart image[] 多图）, flux-pro, flux-dev, flux-schnell")
 public class ImageController {
 
     private static final Logger log = LoggerFactory.getLogger(ImageController.class);
@@ -116,9 +117,9 @@ public class ImageController {
 
     @Operation(
             summary = "图像编辑 (图生图)",
-            description = "根据输入图片和文本提示词编辑图像\n\n" +
+            description = "根据输入图片和文本提示词编辑图像（支持 image 单图或 images 多张参考图）\n\n" +
                     "**支持的模型:**\n" +
-                    "- KL: gpt-image-1, flux-pro, flux-dev, flux-schnell",
+                    "- KL: gpt-image-1, gpt-image-2, gpt-image-2.5/2.6 系列, flux-pro, flux-dev, flux-schnell",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
                     content = @Content(
                             examples = {
@@ -150,15 +151,17 @@ public class ImageController {
     public ResponseEntity<?> editImages(
             @Parameter(description = "图像编辑请求", required = true)
             @RequestBody ImageEditRequest request) {
-        log.debug("Image edit request: model={}, prompt={}, image={}",
+        log.debug("Image edit request: model={}, prompt={}, image={}, images={}",
                 request.getModel(), request.getPrompt(),
-                request.getImage() != null ? request.getImage().substring(0, Math.min(50, request.getImage().length())) + "..." : "null");
+                request.getImage() != null ? request.getImage().substring(0, Math.min(50, request.getImage().length())) + "..." : "null",
+                request.getImages() != null ? request.getImages().size() : 0);
 
         // Convert DTO to domain command
         ImageEditCommand command = ImageEditCommand.builder()
                 .model(request.getModel())
                 .prompt(request.getPrompt())
                 .image(request.getImage())
+                .images(request.getImages())
                 .mask(request.getMask())
                 .n(request.getN())
                 .size(request.getSize())

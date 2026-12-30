@@ -7,13 +7,13 @@ import com.noval.gateway.domain.model.Capability;
 import com.noval.gateway.domain.model.ChatCommand;
 import com.noval.gateway.domain.model.ChatResult;
 import com.noval.gateway.domain.model.ImageComposeCommand;
-import com.noval.gateway.domain.model.ImageGenCommand;
+import com.noval.gateway.domain.model.ImageEditCommand;
 import com.noval.gateway.domain.model.ImageGenResult;
 import com.noval.workbench.domain.model.ArtStyle;
 import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.model.Preset;
 import com.noval.workbench.domain.model.PresetHighlight;
-import com.noval.workbench.domain.model.PresetItem;
+import com.noval.workbench.domain.model.PresetReference;
 import com.noval.workbench.domain.model.Prompt;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
@@ -58,6 +58,8 @@ public class ShotTaskRunner {
     private final ImageComposeService imageComposeService;
     private final GatewayModelCatalogService modelCatalogService;
     private final LocalImageStorage localImageStorage;
+    private final InferencePromptTemplateService inferencePromptTemplateService;
+    private final int inferenceMaxTokens;
     private final ExecutorService executor;
 
     public ShotTaskRunner(ShotRepository shotRepository,
@@ -70,6 +72,8 @@ public class ShotTaskRunner {
                           ImageComposeService imageComposeService,
                           GatewayModelCatalogService modelCatalogService,
                           LocalImageStorage localImageStorage,
+                          InferencePromptTemplateService inferencePromptTemplateService,
+                          @Value("${workbench.shot.inference-max-tokens:16384}") int inferenceMaxTokens,
                           @Value("${workbench.shot.concurrency:2}") int concurrency) {
         this.shotRepository = shotRepository;
         this.comicSettingRepository = comicSettingRepository;
@@ -81,6 +85,8 @@ public class ShotTaskRunner {
         this.imageComposeService = imageComposeService;
         this.modelCatalogService = modelCatalogService;
         this.localImageStorage = localImageStorage;
+        this.inferencePromptTemplateService = inferencePromptTemplateService;
+        this.inferenceMaxTokens = inferenceMaxTokens > 0 ? inferenceMaxTokens : 16384;
 
         int poolSize = concurrency > 0 ? concurrency : 2;
         final AtomicInteger threadSeq = new AtomicInteger(1);
@@ -95,9 +101,9 @@ public class ShotTaskRunner {
         log.info("分镜后台任务线程池初始化完成，并发数: {}", poolSize);
     }
 
-    public void submitInference(Long shotId, String modelId) {
+    public void submitInference(Long shotId, String modelId, Long templateId) {
         try {
-            executor.submit(() -> runInference(shotId, modelId));
+            executor.submit(() -> runInference(shotId, modelId, templateId));
         } catch (RuntimeException e) {
             log.error("提交推理任务失败: shotId={}", shotId, e);
             shotRepository.markFailed(shotId, ShotState.INFERRING, truncate("提交任务失败: " + describeError(e)));
@@ -120,7 +126,7 @@ public class ShotTaskRunner {
 
     // ==================== 推理 ====================
 
-    private void runInference(Long shotId, String modelId) {
+    private void runInference(Long shotId, String modelId, Long templateId) {
         try {
             Optional<Shot> shotOpt = shotRepository.findById(shotId);
             if (!shotOpt.isPresent()) {
@@ -136,14 +142,18 @@ public class ShotTaskRunner {
             }
 
             Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
+            Prompt template = inferencePromptTemplateService.resolve(shot.getNovelId(), templateId);
+            List<Shot> allShots = shotRepository.findByNovelId(shot.getNovelId());
+            InferencePromptTemplateService.RenderedPrompt renderedPrompt =
+                    inferencePromptTemplateService.render(template, preset, allShots, shot);
             ChatCommand command = ChatCommand.builder()
                     .model(modelId)
                     .messages(java.util.Arrays.asList(
-                            ChatCommand.Message.ofText("system", buildInferenceSystemPrompt()),
-                            ChatCommand.Message.ofText("user", buildInferenceUserPrompt(originalText, preset))
+                            ChatCommand.Message.ofText("system", renderedPrompt.getSystemPrompt()),
+                            ChatCommand.Message.ofText("user", renderedPrompt.getUserPrompt())
                     ))
                     .temperature(0.7)
-                    .maxTokens(2000)
+                    .maxTokens(inferenceMaxTokens)
                     .stream(false)
                     .build();
 
@@ -154,6 +164,10 @@ public class ShotTaskRunner {
             if (!result.isSuccess()) {
                 throw new IllegalStateException(result.getError() != null
                         ? result.getError() : "推理服务返回错误");
+            }
+            if ("length".equalsIgnoreCase(result.getFinishReason())) {
+                throw new IllegalStateException("模型输出达到上限被截断（finish_reason=length，当前上限 "
+                        + inferenceMaxTokens + " tokens），请调大 workbench.shot.inference-max-tokens 或简化模板");
             }
             String cleaned = cleanMarkdownCodeBlock(result.getContent());
             if (cleaned.isEmpty()) {
@@ -175,58 +189,6 @@ public class ShotTaskRunner {
         }
     }
 
-    private String buildInferenceSystemPrompt() {
-        return "你是一名专业的漫画分镜提示词设计师。请根据给定的剧情梗概、角色预设、场景预设、道具预设和当前分镜原文，"
-                + "写出一段适合 AI 绘图的中文画面描述词。\n"
-                + "要求：\n"
-                + "1. 使用中文输出，描述画面主体、人物外貌与服饰、动作神态、场景环境、构图视角和光线氛围。\n"
-                + "2. 保持与预设中的角色、场景、道具设定一致。\n"
-                + "3. 只输出画面描述词正文，不要输出标题、解释、序号或 Markdown 代码块。";
-    }
-
-    private String buildInferenceUserPrompt(String originalText, Preset preset) {
-        StringBuilder sb = new StringBuilder();
-        if (preset != null) {
-            if (preset.getPlotSummary() != null && !preset.getPlotSummary().trim().isEmpty()) {
-                sb.append("【剧情梗概】\n").append(preset.getPlotSummary().trim()).append("\n\n");
-            }
-            appendPresetItems(sb, "角色预设", preset.getCharacters());
-            appendPresetItems(sb, "场景预设", preset.getScenes());
-            appendPresetItems(sb, "道具预设", preset.getProps());
-        }
-        sb.append("【当前分镜原文】\n").append(originalText);
-        sb.append("\n\n请直接输出中文画面描述词。");
-        return sb.toString();
-    }
-
-    private void appendPresetItems(StringBuilder sb, String title, List<PresetItem> items) {
-        if (items == null || items.isEmpty()) {
-            return;
-        }
-        List<String> lines = new ArrayList<>();
-        for (PresetItem item : items) {
-            if (item == null) {
-                continue;
-            }
-            String name = item.getName() == null ? "" : item.getName().trim();
-            String desc = item.getDescription() == null ? "" : item.getDescription().trim();
-            if (name.isEmpty() && desc.isEmpty()) {
-                continue;
-            }
-            if (desc.isEmpty()) {
-                lines.add("- " + name);
-            } else if (name.isEmpty()) {
-                lines.add("- " + desc);
-            } else {
-                lines.add("- " + name + "：" + desc);
-            }
-        }
-        if (!lines.isEmpty()) {
-            sb.append("【").append(title).append("】\n");
-            sb.append(String.join("\n", lines)).append("\n\n");
-        }
-    }
-
     // ==================== 生图 ====================
 
     private void runGeneration(Long shotId, String modelId) {
@@ -243,6 +205,9 @@ public class ShotTaskRunner {
             if (shotPrompt.isEmpty()) {
                 throw new IllegalStateException("图片描述词为空，无法生图");
             }
+            String previousMainImage = shot.getMainImageUrl() == null ? "" : shot.getMainImageUrl().trim();
+            List<String> previousAltImages = shot.getAltImageUrls() == null
+                    ? new ArrayList<String>() : shot.getAltImageUrls();
 
             ComicSetting setting = comicSettingRepository.findByNovelId(shot.getNovelId()).orElse(null);
             if (setting == null) {
@@ -260,35 +225,51 @@ public class ShotTaskRunner {
                     ? "9:16" : setting.getAspectRatio().trim();
 
             Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
-            List<String> referenceUrls = PresetHighlightSupport.resolvePublicImageUrls(
-                    preset, shot.getPresetHighlights());
+            List<PresetHighlight> effectiveHighlights = shot.getPresetHighlights();
+            if (effectiveHighlights == null || effectiveHighlights.isEmpty()) {
+                effectiveHighlights = PresetHighlightSupport.matchPresetHighlights(preset, shotPrompt);
+            }
+            List<PresetReference> references = PresetHighlightSupport.resolveReferences(
+                    preset, effectiveHighlights);
+            if (references.isEmpty()) {
+                throw new IllegalStateException("该分镜没有可用垫图：请先高亮角色/场景/道具并上传预设主图");
+            }
+            List<String> referenceUrls = new ArrayList<>();
+            for (PresetReference reference : references) {
+                referenceUrls.add(reference.getImageUrl());
+            }
+            // 多张垫图时自动在提示词前加“第几张图是什么 + 保持外观一致”的说明
+            String referencePromptBlock = PresetHighlightSupport.buildReferencePromptBlock(references);
+            String finalPrompt = joinNonBlank("\n", referencePromptBlock, prompt);
 
+            String size = mapAspectRatioToSize(aspectRatio);
             ImageGenResult result;
-            if (!referenceUrls.isEmpty() && modelCatalogService.supportsCapability(modelId, Capability.IMAGE_COMPOSE)) {
-                log.info("分镜生图使用垫图: shotId={}, imageCount={}", shotId, referenceUrls.size());
+            if (modelCatalogService.supportsCapability(modelId, Capability.IMAGE_EDIT)) {
+                // 优先走 apikl /v1/images/edits 图生图（multipart image[] 多张参考图）
+                log.info("分镜生图使用垫图（IMAGE_EDIT）: shotId={}, model={}, imageCount={}",
+                        shotId, modelId, referenceUrls.size());
+                ImageEditCommand editCommand = ImageEditCommand.builder()
+                        .model(modelId)
+                        .prompt(finalPrompt)
+                        .images(referenceUrls)
+                        .n(1)
+                        .size(size)
+                        .build();
+                result = imageGenService.edit(editCommand);
+            } else if (modelCatalogService.supportsCapability(modelId, Capability.IMAGE_COMPOSE)) {
+                // 兼容 LK888 的 IMAGE_COMPOSE 垫图路由
+                log.info("分镜生图使用垫图（IMAGE_COMPOSE）: shotId={}, model={}, imageCount={}",
+                        shotId, modelId, referenceUrls.size());
                 ImageComposeCommand composeCommand = ImageComposeCommand.builder()
                         .model(modelId)
-                        .prompt(prompt)
+                        .prompt(finalPrompt)
                         .imageUrls(referenceUrls)
                         .aspectRatio(aspectRatio)
                         .resolution("1K")
                         .build();
                 result = imageComposeService.compose(composeCommand);
             } else {
-                if (!referenceUrls.isEmpty()) {
-                    log.info("当前图片模型不支持垫图，退回普通生图: shotId={}, model={}", shotId, modelId);
-                } else if (shot.getPresetHighlights() != null && !shot.getPresetHighlights().isEmpty()) {
-                    log.info("高亮项无公网图片，跳过垫图退回普通生图: shotId={}", shotId);
-                }
-                String size = mapAspectRatioToSize(aspectRatio);
-                ImageGenCommand command = ImageGenCommand.builder()
-                        .model(modelId)
-                        .prompt(prompt)
-                        .n(1)
-                        .size(size)
-                        .responseFormat("url")
-                        .build();
-                result = imageGenService.generate(command);
+                throw new IllegalStateException("当前图片模型不支持垫图图生图，请到漫画设置更换支持图生图的模型");
             }
             if (result == null) {
                 throw new IllegalStateException("生图服务未返回结果");
@@ -302,13 +283,32 @@ public class ShotTaskRunner {
             if (urls.isEmpty()) {
                 throw new IllegalStateException("生图服务未返回图片");
             }
-            int updated = shotRepository.completeGeneration(shotId, urls.get(0), urls);
+            // 再次抽卡：保留原主图不变，新图去重后追加到备选图；首次生图仍以返回首图为主图
+            List<String> mergedAltImages = new ArrayList<>();
+            for (String oldUrl : previousAltImages) {
+                if (oldUrl != null && !oldUrl.trim().isEmpty()) {
+                    String trimmed = oldUrl.trim();
+                    if (!mergedAltImages.contains(trimmed)) {
+                        mergedAltImages.add(trimmed);
+                    }
+                }
+            }
+            for (String newUrl : urls) {
+                if (newUrl != null && !newUrl.trim().isEmpty()) {
+                    String trimmed = newUrl.trim();
+                    if (!mergedAltImages.contains(trimmed)) {
+                        mergedAltImages.add(trimmed);
+                    }
+                }
+            }
+            String finalMainImage = previousMainImage.isEmpty() ? urls.get(0) : previousMainImage;
+            int updated = shotRepository.completeGeneration(shotId, finalMainImage, mergedAltImages);
             if (updated == 0) {
                 log.info("生图完成但分镜状态已变化，跳过写回: shotId={}", shotId);
             }
         } catch (Throwable t) {
             log.warn("分镜生图失败: shotId={}, error={}", shotId, describeError(t));
-            markFailedSafely(shotId, ShotState.GENERATING, t);
+            markGenerationFailedSafely(shotId, t);
         }
     }
 
@@ -416,6 +416,14 @@ public class ShotTaskRunner {
             }
         }
         return String.join(separator, nonBlank);
+    }
+
+    private void markGenerationFailedSafely(Long shotId, Throwable t) {
+        try {
+            shotRepository.markGenerationFailed(shotId, truncate(describeError(t)));
+        } catch (Exception e) {
+            log.error("生图失败状态写回异常: shotId={}", shotId, e);
+        }
     }
 
     private void markFailedSafely(Long shotId, ShotState fromState, Throwable t) {

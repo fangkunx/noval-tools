@@ -5,6 +5,8 @@ import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.model.Novel;
 import com.noval.workbench.domain.model.Preset;
 import com.noval.workbench.domain.model.PresetHighlight;
+import com.noval.workbench.domain.model.PresetReference;
+import com.noval.workbench.domain.model.Prompt;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 import com.noval.workbench.domain.repository.ComicSettingRepository;
@@ -15,10 +17,8 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -33,6 +33,7 @@ public class ShotService {
     private final ComicSettingRepository comicSettingRepository;
     private final GatewayModelCatalogService modelCatalogService;
     private final ShotTaskRunner shotTaskRunner;
+    private final InferencePromptTemplateService inferencePromptTemplateService;
 
     /** 匹配行首的序号，如 "1."、"1)"、"【1】"、"第1章"、"001 " 等 */
     private static final Pattern LEADING_NUMBER = Pattern.compile(
@@ -48,26 +49,28 @@ public class ShotService {
                        PresetRepository presetRepository,
                        ComicSettingRepository comicSettingRepository,
                        GatewayModelCatalogService modelCatalogService,
-                       ShotTaskRunner shotTaskRunner) {
+                       ShotTaskRunner shotTaskRunner,
+                       InferencePromptTemplateService inferencePromptTemplateService) {
         this.shotRepository = shotRepository;
         this.novelRepository = novelRepository;
         this.presetRepository = presetRepository;
         this.comicSettingRepository = comicSettingRepository;
         this.modelCatalogService = modelCatalogService;
         this.shotTaskRunner = shotTaskRunner;
+        this.inferencePromptTemplateService = inferencePromptTemplateService;
     }
 
     public List<Shot> listByNovelId(Long novelId) {
-        return shotRepository.findByNovelId(novelId);
+        return enrichHighlights(novelId, shotRepository.findByNovelId(novelId));
     }
 
     public List<Shot> listByNovelIdPaged(Long novelId, int page, int size) {
         if (size <= 0) {
             // size <= 0 表示查询全部
-            return shotRepository.findByNovelId(novelId);
+            return listByNovelId(novelId);
         }
         int offset = (page - 1) * size;
-        return shotRepository.findByNovelIdPaged(novelId, offset, size);
+        return enrichHighlights(novelId, shotRepository.findByNovelIdPaged(novelId, offset, size));
     }
 
     public int countByNovelId(Long novelId) {
@@ -75,7 +78,85 @@ public class ShotService {
     }
 
     public Optional<Shot> getById(Long id) {
-        return shotRepository.findById(id);
+        Optional<Shot> opt = shotRepository.findById(id);
+        if (!opt.isPresent()) {
+            return opt;
+        }
+        Shot shot = opt.get();
+        if (!needsHighlightEnrich(shot)) {
+            return opt;
+        }
+        Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
+        List<PresetHighlight> matched = PresetHighlightSupport.matchPresetHighlights(preset, shot.getPromptText());
+        if (matched.isEmpty()) {
+            return opt;
+        }
+        return Optional.of(copyWithHighlights(shot, matched));
+    }
+
+    /**
+     * 历史数据兼容：已有推理词但尚未保存过高亮的分镜，读取时按当前预设即时匹配高亮，
+     * 保证进入界面即可高亮并参与后续生图垫图。
+     */
+    private List<Shot> enrichHighlights(Long novelId, List<Shot> shots) {
+        if (shots == null || shots.isEmpty()) {
+            return shots;
+        }
+        Preset preset = null;
+        boolean presetLoaded = false;
+        List<Shot> enriched = null;
+        for (int i = 0; i < shots.size(); i++) {
+            Shot shot = shots.get(i);
+            if (!needsHighlightEnrich(shot)) {
+                continue;
+            }
+            if (!presetLoaded) {
+                preset = presetRepository.findByNovelId(novelId).orElse(null);
+                presetLoaded = true;
+            }
+            if (preset == null) {
+                break;
+            }
+            List<PresetHighlight> matched = PresetHighlightSupport.matchPresetHighlights(preset, shot.getPromptText());
+            if (matched.isEmpty()) {
+                continue;
+            }
+            if (enriched == null) {
+                enriched = new ArrayList<>(shots);
+            }
+            enriched.set(i, copyWithHighlights(shot, matched));
+        }
+        return enriched != null ? enriched : shots;
+    }
+
+    private boolean needsHighlightEnrich(Shot shot) {
+        if (shot == null) {
+            return false;
+        }
+        List<PresetHighlight> stored = shot.getPresetHighlights();
+        if (stored != null && !stored.isEmpty()) {
+            return false;
+        }
+        String promptText = shot.getPromptText();
+        return promptText != null && !promptText.trim().isEmpty();
+    }
+
+    private Shot copyWithHighlights(Shot shot, List<PresetHighlight> highlights) {
+        return Shot.builder()
+                .id(shot.getId())
+                .novelId(shot.getNovelId())
+                .sequence(shot.getSequence())
+                .originalText(shot.getOriginalText())
+                .sceneDescription(shot.getSceneDescription())
+                .promptText(shot.getPromptText())
+                .mainImageUrl(shot.getMainImageUrl())
+                .altImageUrls(shot.getAltImageUrls())
+                .tags(shot.getTags())
+                .presetHighlights(highlights)
+                .presetHighlightsManual(shot.isPresetHighlightsManual())
+                .state(shot.getState())
+                .errorMessage(shot.getErrorMessage())
+                .build();
     }
 
     public Shot create(Shot shot) {
@@ -83,6 +164,18 @@ public class ShotService {
     }
 
     public Shot update(Long id, Shot shot) {
+        List<PresetHighlight> highlights = shot.getPresetHighlights();
+        boolean highlightsManual = shot.isPresetHighlightsManual();
+        if (!highlightsManual && shot.getPromptText() != null) {
+            Optional<Shot> existingOpt = shotRepository.findById(id);
+            boolean promptChanged = !existingOpt.isPresent()
+                    || !shot.getPromptText().equals(existingOpt.get().getPromptText());
+            if (promptChanged && shot.getNovelId() != null) {
+                // 未手动编辑过高亮的分镜：提示词被修改后按最新文本重新自动匹配预设
+                Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
+                highlights = PresetHighlightSupport.matchPresetHighlights(preset, shot.getPromptText());
+            }
+        }
         return shotRepository.save(Shot.builder()
                 .id(id)
                 .novelId(shot.getNovelId())
@@ -93,8 +186,8 @@ public class ShotService {
                 .mainImageUrl(shot.getMainImageUrl())
                 .altImageUrls(shot.getAltImageUrls())
                 .tags(shot.getTags())
-                .presetHighlights(shot.getPresetHighlights())
-                .presetHighlightsManual(shot.isPresetHighlightsManual())
+                .presetHighlights(highlights)
+                .presetHighlightsManual(highlightsManual)
                 .state(shot.getState())
                 .errorMessage(shot.getErrorMessage())
                 .build());
@@ -150,10 +243,16 @@ public class ShotService {
      * @return 本次成功提交的分镜数量
      */
     public int batchInfer(Long novelId, String scope, int page, int size) {
+        return batchInfer(novelId, scope, page, size, null);
+    }
+
+    public int batchInfer(Long novelId, String scope, int page, int size, Long templateId) {
         ComicSetting setting = comicSettingRepository.findByNovelId(novelId).orElse(null);
         String modelId = setting != null ? setting.getTextModelId() : null;
         modelCatalogService.requireChatModel(modelId);
         String resolvedModelId = modelId.trim();
+        Prompt template = inferencePromptTemplateService.resolve(novelId, templateId);
+        Long effectiveTemplateId = template.getId();
 
         List<Shot> shots = listByScope(novelId, scope, page, size);
         int submitted = 0;
@@ -162,7 +261,7 @@ public class ShotService {
                 continue;
             }
             if (shotRepository.claimForInference(shot.getId()) > 0) {
-                shotTaskRunner.submitInference(shot.getId(), resolvedModelId);
+                shotTaskRunner.submitInference(shot.getId(), resolvedModelId, effectiveTemplateId);
                 submitted++;
             }
         }
@@ -181,16 +280,21 @@ public class ShotService {
     }
 
     /**
-     * 提交批量生图：先校验漫画设置中的图片模型，再原子抢占 INFERRED/FAILED 且 promptText 非空的分镜并异步执行。
+     * 提交批量生图：校验漫画设置中的图片模型支持垫图图生图，
+     * 再原子抢占 INFERRED/FAILED、promptText 非空且有可用预设垫图的分镜并异步执行；
+     * 缺少可用垫图的分镜跳过并在警告中提示数量。
      */
     public BatchSubmitResult batchGenerate(Long novelId, String scope, int page, int size) {
         ComicSetting setting = comicSettingRepository.findByNovelId(novelId).orElse(null);
         String modelId = setting != null ? setting.getImageModelId() : null;
         modelCatalogService.requireImageModel(modelId);
         String resolvedModelId = modelId.trim();
+        requireReferenceModel(resolvedModelId);
 
         List<Shot> shots = listByScope(novelId, scope, page, size);
-        List<Shot> submittedShots = new ArrayList<>();
+        Preset preset = presetRepository.findByNovelId(novelId).orElse(null);
+        int submittedCount = 0;
+        int skippedMissingReference = 0;
         for (Shot shot : shots) {
             if (shot.getState() != ShotState.INFERRED && shot.getState() != ShotState.FAILED) {
                 continue;
@@ -199,14 +303,22 @@ public class ShotService {
             if (promptText == null || promptText.trim().isEmpty()) {
                 continue;
             }
+            List<PresetReference> references = resolveShotReferences(preset, shot);
+            if (references.isEmpty()) {
+                skippedMissingReference++;
+                continue;
+            }
             if (shotRepository.claimForGeneration(shot.getId()) > 0) {
                 shotTaskRunner.submitGeneration(shot.getId(), resolvedModelId);
-                submittedShots.add(shot);
+                submittedCount++;
             }
         }
-        Preset preset = presetRepository.findByNovelId(novelId).orElse(null);
-        List<String> warnings = collectGenerationWarnings(preset, submittedShots, resolvedModelId);
-        return new BatchSubmitResult(submittedShots.size(), warnings);
+        List<String> warnings = new ArrayList<>();
+        if (skippedMissingReference > 0) {
+            warnings.add(skippedMissingReference
+                    + " 个分镜缺少可用垫图，已跳过（请先高亮预设项并上传预设主图）");
+        }
+        return new BatchSubmitResult(submittedCount, warnings);
     }
 
     /**
@@ -215,6 +327,10 @@ public class ShotService {
      * @return 成功提交返回 1，当前状态不可提交返回 0
      */
     public int inferSingle(Long shotId) {
+        return inferSingle(shotId, null);
+    }
+
+    public int inferSingle(Long shotId, Long templateId) {
         Optional<Shot> opt = shotRepository.findById(shotId);
         if (!opt.isPresent()) {
             throw new IllegalArgumentException("分镜不存在: " + shotId);
@@ -223,15 +339,18 @@ public class ShotService {
         ComicSetting setting = comicSettingRepository.findByNovelId(shot.getNovelId()).orElse(null);
         String modelId = setting != null ? setting.getTextModelId() : null;
         modelCatalogService.requireChatModel(modelId);
+        Prompt template = inferencePromptTemplateService.resolve(shot.getNovelId(), templateId);
+        Long effectiveTemplateId = template.getId();
         if (shotRepository.claimForInference(shotId) > 0) {
-            shotTaskRunner.submitInference(shotId, modelId.trim());
+            shotTaskRunner.submitInference(shotId, modelId.trim(), effectiveTemplateId);
             return 1;
         }
         return 0;
     }
 
     /**
-     * 提交单个分镜生图：校验漫画设置中的图片模型，原子抢占该分镜后异步执行。
+     * 提交单个分镜生图（垫图图生图）：
+     * 校验图片模型支持垫图、分镜有推理词且高亮预设项存在公网主图垫图，原子抢占后异步执行。
      */
     public BatchSubmitResult generateSingle(Long shotId) {
         Optional<Shot> opt = shotRepository.findById(shotId);
@@ -243,46 +362,51 @@ public class ShotService {
         String modelId = setting != null ? setting.getImageModelId() : null;
         modelCatalogService.requireImageModel(modelId);
         String resolvedModelId = modelId.trim();
+        requireReferenceModel(resolvedModelId);
         String promptText = shot.getPromptText();
         if (promptText == null || promptText.trim().isEmpty()) {
             throw new IllegalArgumentException("该分镜尚未生成图片描述词，请先推理");
         }
+        Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
+        List<PresetHighlight> highlights = shot.getPresetHighlights();
+        if (highlights == null || highlights.isEmpty()) {
+            highlights = PresetHighlightSupport.matchPresetHighlights(preset, shot.getPromptText());
+        }
+        if (highlights == null || highlights.isEmpty()) {
+            throw new IllegalArgumentException("该分镜未匹配到高亮预设项，无法垫图：请先点击预设列高亮角色/场景/道具");
+        }
+        List<PresetReference> references = PresetHighlightSupport.resolveReferences(preset, highlights);
+        if (references.isEmpty()) {
+            throw new IllegalArgumentException("高亮预设项缺少公网主图，无法垫图：请先上传预设主图（可点「一键链接」）");
+        }
         if (shotRepository.claimForGeneration(shotId) > 0) {
             shotTaskRunner.submitGeneration(shotId, resolvedModelId);
-            Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
-            List<String> warnings = collectGenerationWarnings(
-                    preset, Collections.singletonList(shot), resolvedModelId);
-            return new BatchSubmitResult(1, warnings);
+            return new BatchSubmitResult(1, Collections.<String>emptyList());
         }
         return new BatchSubmitResult(0, Collections.<String>emptyList());
     }
 
-    private List<String> collectGenerationWarnings(Preset preset, List<Shot> shots, String modelId) {
-        Set<String> warnings = new LinkedHashSet<>();
-        if (shots == null || shots.isEmpty()) {
-            return new ArrayList<>();
+    /**
+     * 校验图片模型是否支持垫图图生图（优先 IMAGE_EDIT，兼容 IMAGE_COMPOSE）。
+     */
+    private void requireReferenceModel(String modelId) {
+        boolean supported = modelCatalogService.supportsCapability(modelId, Capability.IMAGE_EDIT)
+                || modelCatalogService.supportsCapability(modelId, Capability.IMAGE_COMPOSE);
+        if (!supported) {
+            throw new IllegalArgumentException(
+                    "当前图片模型不支持垫图图生图，请到漫画设置更换支持图生图的模型（如 gpt-image-2.5 / 2.6）");
         }
-        boolean hasReferenceUrl = false;
-        boolean hasMissingImage = false;
-        for (Shot shot : shots) {
-            List<PresetHighlight> highlights = shot.getPresetHighlights();
-            if (highlights == null || highlights.isEmpty()) {
-                continue;
-            }
-            List<String> urls = PresetHighlightSupport.resolvePublicImageUrls(preset, highlights);
-            if (urls.isEmpty()) {
-                hasMissingImage = true;
-            } else {
-                hasReferenceUrl = true;
-            }
+    }
+
+    /**
+     * 解析分镜可用的预设垫图参考：高亮为空时按推理词即时匹配预设名称。
+     */
+    private List<PresetReference> resolveShotReferences(Preset preset, Shot shot) {
+        List<PresetHighlight> highlights = shot.getPresetHighlights();
+        if (highlights == null || highlights.isEmpty()) {
+            highlights = PresetHighlightSupport.matchPresetHighlights(preset, shot.getPromptText());
         }
-        if (hasMissingImage) {
-            warnings.add("部分高亮项无公网图片，已跳过垫图，可先点「一键链接」上传主图");
-        }
-        if (hasReferenceUrl && !modelCatalogService.supportsCapability(modelId, Capability.IMAGE_COMPOSE)) {
-            warnings.add("当前图片模型不支持垫图，已按普通生图处理");
-        }
-        return new ArrayList<>(warnings);
+        return PresetHighlightSupport.resolveReferences(preset, highlights);
     }
 
     private List<Shot> listByScope(Long novelId, String scope, int page, int size) {

@@ -25,6 +25,7 @@ public interface ShotRepository {
     /** 原子抢占生图任务：INFERRED/FAILED 且 promptText 非空 -> GENERATING，并清空错误信息。 */
     int claimForGeneration(Long shotId);
 
+
     /** 推理完成：写回 promptText 与预设高亮，INFERRING -> INFERRED。 */
     int completeInference(Long shotId, String promptText,
                           List<PresetHighlight> presetHighlights,
@@ -39,4 +40,7 @@ public interface ShotRepository {
 
     /** 任务失败：仅当当前状态等于 fromState 时置为 FAILED 并写 errorMessage。 */
     int markFailed(Long shotId, ShotState fromState, String errorMessage);
+
+    /** 生图失败：已有主图时恢复 GENERATED 保留旧图，否则置 FAILED；仅当前 GENERATING 生效。 */
+    int markGenerationFailed(Long shotId, String errorMessage);
 }

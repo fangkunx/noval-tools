@@ -1,6 +1,8 @@
 package com.noval.workbench.interfaces.rest;
 
 import com.noval.workbench.application.BatchSubmitResult;
+import com.noval.workbench.application.ComicExportArchive;
+import com.noval.workbench.application.ComicExportService;
 import com.noval.workbench.application.ShotService;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
@@ -9,9 +11,16 @@ import com.noval.workbench.interfaces.rest.dto.ShotPresetHighlightRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotResponse;
 import com.noval.workbench.interfaces.rest.dto.ErrorResponse;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.io.UnsupportedEncodingException;
+import java.net.URLEncoder;
+import java.nio.file.Files;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -20,10 +29,14 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/shots")
 public class ShotController {
 
-    private final ShotService shotService;
+    private static final Logger log = LoggerFactory.getLogger(ShotController.class);
 
-    public ShotController(ShotService shotService) {
+    private final ShotService shotService;
+    private final ComicExportService comicExportService;
+
+    public ShotController(ShotService shotService, ComicExportService comicExportService) {
         this.shotService = shotService;
+        this.comicExportService = comicExportService;
     }
 
     @GetMapping
@@ -61,6 +74,55 @@ public class ShotController {
         public int total;
         public int page;
         public int size;
+    }
+
+    /**
+     * 批量导出漫画：把当前小说的全部分镜主图打包为 ZIP，图片按 001~00n 连续序号命名。
+     * GET /api/shots/export?novelId=2
+     */
+    @GetMapping("/export")
+    public ResponseEntity<?> exportComic(@RequestParam Long novelId) {
+        ComicExportArchive archive = null;
+        try {
+            archive = comicExportService.exportComic(novelId);
+            byte[] zipBytes = Files.readAllBytes(archive.getZipPath());
+            Files.deleteIfExists(archive.getZipPath());
+            String encodedName = encodeFileName(archive.getFileName());
+            String disposition = "attachment; filename=\"comic-" + novelId + ".zip\"; filename*=UTF-8''" + encodedName;
+            log.info("导出漫画完成: novelId={}, exported={}, skipped={}, zipSize={}",
+                    novelId, archive.getExportedCount(), archive.getSkippedCount(), zipBytes.length);
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("application/zip"))
+                    .contentLength(zipBytes.length)
+                    .header(HttpHeaders.CONTENT_DISPOSITION, disposition)
+                    .header(HttpHeaders.CACHE_CONTROL, "no-store")
+                    .header("X-Exported-Count", String.valueOf(archive.getExportedCount()))
+                    .header("X-Skipped-Count", String.valueOf(archive.getSkippedCount()))
+                    .body((Object) zipBytes);
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        } catch (Exception e) {
+            if (archive != null) {
+                try {
+                    Files.deleteIfExists(archive.getZipPath());
+                } catch (Exception ignored) {
+                    // ignore cleanup failure
+                }
+            }
+            log.error("导出漫画失败: novelId={}", novelId, e);
+            String message = e.getMessage() != null ? e.getMessage() : "导出漫画失败";
+            return ResponseEntity.status(500)
+                    .body((Object) new ErrorResponse("Internal Server Error", message));
+        }
+    }
+
+    private String encodeFileName(String fileName) {
+        try {
+            return URLEncoder.encode(fileName, "UTF-8").replace("+", "%20");
+        } catch (UnsupportedEncodingException e) {
+            return "comic.zip";
+        }
     }
 
     @GetMapping("/{id}")
@@ -115,9 +177,10 @@ public class ShotController {
             @RequestParam Long novelId,
             @RequestParam(required = false, defaultValue = "all") String scope,
             @RequestParam(required = false, defaultValue = "1") int page,
-            @RequestParam(required = false, defaultValue = "10") int size) {
+            @RequestParam(required = false, defaultValue = "10") int size,
+            @RequestParam(required = false) Long templateId) {
         try {
-            int submitted = shotService.batchInfer(novelId, scope, page, size);
+            int submitted = shotService.batchInfer(novelId, scope, page, size, templateId);
             return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
@@ -142,9 +205,10 @@ public class ShotController {
     }
 
     @PostMapping("/{id}/infer")
-    public ResponseEntity<?> inferSingle(@PathVariable Long id) {
+    public ResponseEntity<?> inferSingle(@PathVariable Long id,
+                                         @RequestParam(required = false) Long templateId) {
         try {
-            int submitted = shotService.inferSingle(id);
+            int submitted = shotService.inferSingle(id, templateId);
             return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()

@@ -113,7 +113,8 @@ public class DatabaseInitializer {
                     "art_style_id TEXT, " +
                     "prefix_prompt TEXT, " +
                     "suffix_prompt TEXT, " +
-                    "aspect_ratio TEXT)");
+                    "aspect_ratio TEXT, " +
+                    "inference_prompt_template_id INTEGER)");
 
             // 兼容旧表：添加新列（如果不存在）
             addColumnIfNotExists(conn, "shot", "main_image_url", "TEXT");
@@ -125,6 +126,7 @@ public class DatabaseInitializer {
             addColumnIfNotExists(conn, "preset", "character_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "preset", "scene_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "preset", "prop_prompt_template", "TEXT");
+            addColumnIfNotExists(conn, "comic_setting", "inference_prompt_template_id", "INTEGER");
 
             // 启动恢复：上次运行残留的进行中任务统一标记为失败，允许重新提交
             try (PreparedStatement ps = conn.prepareStatement(

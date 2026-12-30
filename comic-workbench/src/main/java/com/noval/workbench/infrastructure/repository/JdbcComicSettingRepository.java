@@ -40,6 +40,7 @@ public class JdbcComicSettingRepository implements ComicSettingRepository {
                                 .prefixPrompt(rs.getString("prefix_prompt"))
                                 .suffixPrompt(rs.getString("suffix_prompt"))
                                 .aspectRatio(rs.getString("aspect_ratio"))
+                                .inferencePromptTemplateId(readNullableLong(rs, "inference_prompt_template_id"))
                                 .build();
                     }
                 }, novelId);
@@ -72,19 +73,23 @@ public class JdbcComicSettingRepository implements ComicSettingRepository {
     public ComicSetting save(ComicSetting setting) {
         if (setting.getId() == null) {
             jdbcTemplate.update(
-                    "INSERT INTO comic_setting (novel_id, text_model_id, image_model_id, art_style_id, prefix_prompt, suffix_prompt, aspect_ratio) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO comic_setting (novel_id, text_model_id, image_model_id, art_style_id, prefix_prompt, suffix_prompt, aspect_ratio, inference_prompt_template_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     setting.getNovelId(), setting.getTextModelId(), setting.getImageModelId(),
                     setting.getArtStyleId(), setting.getPrefixPrompt(), setting.getSuffixPrompt(),
-                    setting.getAspectRatio());
-            Long newId = jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
+                    setting.getAspectRatio(), setting.getInferencePromptTemplateId());
             return findByNovelId(setting.getNovelId()).orElse(setting);
         } else {
             jdbcTemplate.update(
-                    "UPDATE comic_setting SET text_model_id=?, image_model_id=?, art_style_id=?, prefix_prompt=?, suffix_prompt=?, aspect_ratio=? WHERE id=?",
+                    "UPDATE comic_setting SET text_model_id=?, image_model_id=?, art_style_id=?, prefix_prompt=?, suffix_prompt=?, aspect_ratio=?, inference_prompt_template_id=? WHERE id=?",
                     setting.getTextModelId(), setting.getImageModelId(),
                     setting.getArtStyleId(), setting.getPrefixPrompt(), setting.getSuffixPrompt(),
-                    setting.getAspectRatio(), setting.getId());
+                    setting.getAspectRatio(), setting.getInferencePromptTemplateId(), setting.getId());
             return findByNovelId(setting.getNovelId()).orElse(setting);
         }
+    }
+
+    private Long readNullableLong(ResultSet rs, String column) throws SQLException {
+        long value = rs.getLong(column);
+        return rs.wasNull() ? null : Long.valueOf(value);
     }
 }

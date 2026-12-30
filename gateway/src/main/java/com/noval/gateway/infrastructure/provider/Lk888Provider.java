@@ -34,13 +34,13 @@ public class Lk888Provider implements GatewayProvider {
 
     private static final List<ModelSpec> MODELS = Collections.unmodifiableList(Arrays.asList(
             new ModelSpec("tt-image-2.5", "TT Image 2.5", ProviderType.LK888,
-                    EnumSet.of(Capability.IMAGE_GEN)),
+                    EnumSet.of(Capability.IMAGE_GEN, Capability.IMAGE_COMPOSE)),
             new ModelSpec("tt-image-2.6", "TT Image 2.6", ProviderType.LK888,
-                    EnumSet.of(Capability.IMAGE_GEN)),
+                    EnumSet.of(Capability.IMAGE_GEN, Capability.IMAGE_COMPOSE)),
             new ModelSpec("banana-2.1", "Banana 2.1", ProviderType.LK888,
-                    EnumSet.of(Capability.IMAGE_GEN)),
+                    EnumSet.of(Capability.IMAGE_GEN, Capability.IMAGE_COMPOSE)),
             new ModelSpec("gk-image-2.0", "GK Image 2.0", ProviderType.LK888,
-                    EnumSet.of(Capability.IMAGE_GEN))
+                    EnumSet.of(Capability.IMAGE_GEN, Capability.IMAGE_COMPOSE))
     ));
 
     public Lk888Provider(ProviderConfig.ProviderSettings settings, ProviderRequestLogger requestLogger) {

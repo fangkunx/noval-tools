@@ -11,6 +11,7 @@ spring:
 workbench:
   shot:
     concurrency: 2
+    inference-max-tokens: 16384
   uploads-dir: ./uploads
 
 # 同进程集成 gateway：独立 H2 数据源（默认沿用 gateway 的本地库路径）

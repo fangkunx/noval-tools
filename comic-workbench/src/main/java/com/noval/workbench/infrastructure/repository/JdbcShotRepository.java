@@ -116,9 +116,9 @@ public class JdbcShotRepository implements ShotRepository {
     public int claimForGeneration(Long shotId) {
         return jdbcTemplate.update(
                 "UPDATE shot SET state = ?, error_message = NULL " +
-                        "WHERE id = ? AND state IN (?, ?) AND prompt_text IS NOT NULL AND TRIM(prompt_text) <> ''",
+                        "WHERE id = ? AND state IN (?, ?, ?) AND prompt_text IS NOT NULL AND TRIM(prompt_text) <> ''",
                 ShotState.GENERATING.name(), shotId,
-                ShotState.INFERRED.name(), ShotState.FAILED.name());
+                ShotState.INFERRED.name(), ShotState.FAILED.name(), ShotState.GENERATED.name());
     }
 
     @Override
@@ -156,6 +156,15 @@ public class JdbcShotRepository implements ShotRepository {
         return jdbcTemplate.update(
                 "UPDATE shot SET state = ?, error_message = ? WHERE id = ? AND state = ?",
                 ShotState.FAILED.name(), errorMessage, shotId, fromState.name());
+    }
+
+    @Override
+    public int markGenerationFailed(Long shotId, String errorMessage) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET state = CASE WHEN main_image_url IS NOT NULL AND TRIM(main_image_url) <> '' " +
+                        "THEN ? ELSE ? END, error_message = ? WHERE id = ? AND state = ?",
+                ShotState.GENERATED.name(), ShotState.FAILED.name(),
+                errorMessage, shotId, ShotState.GENERATING.name());
     }
 
     @Override

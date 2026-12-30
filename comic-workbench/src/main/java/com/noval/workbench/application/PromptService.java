@@ -35,10 +35,12 @@ public class PromptService {
     }
 
     public Prompt create(Prompt prompt) {
+        validateIfInferenceTemplate(prompt);
         return promptRepository.save(prompt);
     }
 
     public Prompt update(Long id, Prompt prompt) {
+        validateIfInferenceTemplate(prompt);
         return promptRepository.save(Prompt.builder()
                 .id(id)
                 .title(prompt.getTitle())
@@ -49,5 +51,15 @@ public class PromptService {
 
     public void delete(Long id) {
         promptRepository.deleteById(id);
+    }
+
+    private void validateIfInferenceTemplate(Prompt prompt) {
+        if (prompt == null) {
+            return;
+        }
+        String category = prompt.getCategory() == null ? "" : prompt.getCategory().trim();
+        if (InferencePromptTemplateSupport.CATEGORY.equals(category)) {
+            InferencePromptTemplateSupport.parse(prompt.getContent());
+        }
     }
 }

@@ -16,10 +16,12 @@ let storyTotal = 0;
 let storyRenderToken = 0; // 防止并发请求时旧响应覆盖新页面
 let storyPollTimer = null; // 批量任务进行中轮询当前页
 let assetFilterNovelId = null; // 资产页小说过滤：null = 显示全部
+let promptCategoryFilter = '全部'; // 我的提示词分类筛选
 
 // ========== API 调用 ==========
 async function api(path, options = {}) {
   const resp = await fetch(API_BASE + path, {
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     ...options
   });
@@ -198,25 +200,82 @@ async function renderPrompts() {
   let prompts = [];
   try { prompts = await api('/api/prompts'); } catch (e) {}
 
+  const categoryList = ['全部', '推理模板', '角色设定', '场景描述', '情节发展', '对话生成', '画风描述', '前后缀', '爆款开头', '其他'];
+  prompts.forEach(p => {
+    const c = (p.category || '').trim();
+    if (c && !categoryList.includes(c)) categoryList.push(c);
+  });
+  if (!categoryList.includes(promptCategoryFilter)) promptCategoryFilter = '全部';
+  const filteredPrompts = promptCategoryFilter === '全部'
+    ? prompts
+    : prompts.filter(p => (p.category || '').trim() === promptCategoryFilter);
+
   view.innerHTML = `
     <div>
       ${shell('我的提示词', '按业务场景管理可复用的前后缀与推理模板。',
         `<button class="btn gold" data-action="select">选择</button>
          <input class="search" placeholder="⌕ 搜索提示词标题、内容或分类..." />`)}
-      ${chips(['全部', '角色设定', '场景描述', '情节发展', '对话生成', '画风描述', '前后缀', '爆款开头', '其他'])}
+      <div class="chips">
+        ${categoryList.map(c => `<button class="chip ${c === promptCategoryFilter ? 'active' : ''}" data-action="filter-prompt-category" data-category="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}
+      </div>
       <div class="grid">
         ${addCard('添加提示词')}
-        ${prompts.map(p => `
+        ${filteredPrompts.map(p => {
+          const content = p.content || '';
+          const preview = content.length > 220 ? content.slice(0, 220) + '…' : content;
+          return `
           <div class="card" data-prompt-id="${p.id}">
-            <p># ${p.title || '未命名'}</p>
-            <p style="margin-top:14px">${p.content || '暂无内容'}</p>
+            <p># ${escapeHtml(p.title || '未命名')}</p>
+            <p class="prompt-card-preview" style="margin-top:14px">${escapeHtml(preview || '暂无内容')}</p>
             <div class="tags">
-              <span class="tag teal">${p.category || '其他'}</span>
-              <button class="btn teal" style="margin-left:auto;padding:4px 9px" data-action="copy" data-content="${encodeURIComponent(p.content || '')}">复制</button>
+              <span class="tag teal">${escapeHtml(p.category || '其他')}</span>
+              <span class="prompt-card-actions">
+                <button class="btn-sm" data-action="edit-prompt" data-prompt-id="${p.id}">编辑</button>
+                <button class="btn-sm danger" data-action="delete-prompt" data-prompt-id="${p.id}">删除</button>
+                <button class="btn-sm teal" data-action="copy" data-content="${encodeURIComponent(content)}">复制</button>
+              </span>
             </div>
             <div class="meta">id:${p.id}</div>
-          </div>
-        `).join('')}
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+}
+
+async function openPromptEditModal(promptId) {
+  let prompt;
+  try {
+    prompt = await api(`/api/prompts/${promptId}`);
+  } catch (e) {
+    notify('加载提示词失败: ' + e.message);
+    return;
+  }
+  modalRoot.innerHTML = `
+    <div class="modal-back">
+      <div class="modal prompt-edit-modal">
+        <h2>编辑提示词</h2>
+        <div class="form-grid">
+          <input type="hidden" id="prompt-id" value="${prompt.id}" />
+          <div class="field full"><label>标题</label><input id="prompt-title" value="${escapeHtml(prompt.title || '')}" placeholder="请输入标题" /></div>
+          <div class="field"><label>分类</label><input id="prompt-category" list="prompt-category-options" value="${escapeHtml(prompt.category || '')}" placeholder="如：推理模板" /></div>
+          <div class="field full"><label>内容</label><textarea id="prompt-content" class="prompt-edit-content" placeholder="请输入内容">${escapeHtml(prompt.content || '')}</textarea></div>
+          <div class="field full"><small class="prompt-template-hint">分类为「推理模板」时，内容必须同时包含 ## system 和 ## user 两段。</small></div>
+        </div>
+        <datalist id="prompt-category-options">
+          <option value="推理模板"></option>
+          <option value="角色设定"></option>
+          <option value="场景描述"></option>
+          <option value="情节发展"></option>
+          <option value="对话生成"></option>
+          <option value="画风描述"></option>
+          <option value="前后缀"></option>
+          <option value="爆款开头"></option>
+          <option value="其他"></option>
+        </datalist>
+        <div class="modal-foot">
+          <button class="btn" data-close>取消</button>
+          <button class="btn teal" data-save>保存</button>
+        </div>
       </div>
     </div>`;
 }
@@ -297,6 +356,95 @@ function shotStateLabel(state) {
   return labels[state] || state || '';
 }
 
+function modelSupportsReference(model) {
+  const caps = Array.isArray(model?.capabilities) ? model.capabilities : [];
+  return caps.includes('IMAGE_EDIT') || caps.includes('IMAGE_COMPOSE');
+}
+
+function findImageModelOption(models, modelId) {
+  const id = String(modelId || '').trim();
+  if (!id) return null;
+  return (models || []).find(m => m.id === id || m.modelId === id) || { id, capabilities: [] };
+}
+
+function getShotReferenceUrls(shot, presetItems) {
+  const highlights = getShotHighlightItems(shot);
+  if (!highlights.length) return [];
+  const keys = new Set(highlights.map(h => `${h.type}:${h.name}`));
+  const urls = [];
+  (presetItems || []).forEach(it => {
+    if (!keys.has(`${it.type}:${it.name}`)) return;
+    const url = (it.imageUrl || '').trim();
+    if (!/^https?:\/\//i.test(url)) return;
+    if (!urls.includes(url)) urls.push(url);
+  });
+  return urls;
+}
+
+function buildShotReferenceContext(shot, presetItems, imageModel) {
+  const referenceUrls = getShotReferenceUrls(shot, presetItems);
+  const hasHighlights = getShotHighlightItems(shot).length > 0;
+  const hasModel = !!imageModel;
+  const modelSupports = hasModel && modelSupportsReference(imageModel);
+  return {
+    referenceUrls,
+    referenceCount: referenceUrls.length,
+    hasHighlights,
+    hasModel,
+    modelSupports,
+    modelId: imageModel ? imageModel.id : ''
+  };
+}
+
+function renderShotGenerateButton(shot, refCtx) {
+  const state = shot.state || '';
+  const hasPrompt = !!(shot.promptText && String(shot.promptText).trim());
+  const ctx = refCtx || {
+    referenceCount: 0, hasHighlights: false, hasModel: false, modelSupports: false, modelId: ''
+  };
+  let label = state === 'GENERATED' ? '再抽一张' : '生图';
+  let disabled = false;
+  let title = '';
+  if (state === 'GENERATING') {
+    label = '生图中';
+    disabled = true;
+    title = '正在生成图片';
+  } else if (state === 'INFERRING') {
+    label = '推理中';
+    disabled = true;
+    title = '正在推理，完成后可生图';
+  } else if (!hasPrompt) {
+    disabled = true;
+    title = '请先推理生成图片描述词';
+  } else if (!ctx.hasModel) {
+    disabled = true;
+    title = '请先在漫画设置中选择支持图生图的图片模型';
+  } else if (!ctx.modelSupports) {
+    disabled = true;
+    title = `当前图片模型 ${ctx.modelId} 不支持垫图，请到漫画设置更换支持图生图的模型（如 gpt-image-2.5 / 2.6）`;
+  } else if (ctx.referenceCount === 0) {
+    disabled = true;
+    title = ctx.hasHighlights
+      ? '高亮预设项缺少公网主图，请先上传预设主图（可点预设面板「一键链接」）'
+      : '该分镜未匹配到高亮预设项，请先点击预设列高亮角色/场景/道具';
+  } else if (state === 'GENERATED') {
+    label = '再抽一张';
+    title = `保留现有图片，使用 ${ctx.referenceCount} 张预设垫图再抽一张`;
+  } else if (state === 'INFERRED' || state === 'FAILED') {
+    label = '生图';
+    title = `使用 ${ctx.referenceCount} 张预设垫图图生图`;
+  } else {
+    disabled = true;
+    title = '请先推理生成图片描述词';
+  }
+  return `<button class="btn-sm" data-action="generate-shot" data-shot-id="${shot.id}" title="${escapeHtml(title)}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+}
+
+function renderShotReferenceHint(shot, refCtx) {
+  if (!refCtx || refCtx.referenceCount <= 0) return '';
+  return `<span class="shot-ref-hint" title="将使用高亮角色/场景/道具的预设主图作为垫图进行图生图">使用 ${refCtx.referenceCount} 张预设垫图</span>`;
+}
+
 function getStoryPresetItems(preset) {
   const items = [];
   const groups = [
@@ -320,27 +468,171 @@ function getStoryPresetItems(preset) {
   return items;
 }
 
+function getShotHighlightItems(shot) {
+  return (shot?.presetHighlights || [])
+    .filter(h => h && h.type && String(h.name || '').trim())
+    .map(h => ({ type: String(h.type).toUpperCase(), name: String(h.name).trim() }));
+}
+
+/**
+ * 兜底：接口未返回高亮（例如历史数据）时，按当前推理词与预设名称直接匹配，
+ * 保证进入分镜台时已有推理词也能立即显示高亮。
+ */
+function matchPresetItemsToText(presetItems, text) {
+  const lower = String(text || '').toLowerCase();
+  if (!lower) return [];
+  const seen = new Set();
+  const result = [];
+  (presetItems || []).forEach(it => {
+    const name = String(it?.name || '').trim();
+    if (!name) return;
+    if (!lower.includes(name.toLowerCase())) return;
+    const type = String(it.type || '').toUpperCase();
+    if (!type) return;
+    const key = `${type}:${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push({ type, name });
+  });
+  return result;
+}
+
+function presetTypeLabel(type) {
+  return ({ CHARACTER: '角色', SCENE: '场景', PROP: '道具' })[type] || '预设';
+}
+
+function presetTypeClass(type) {
+  return String(type || '').toLowerCase();
+}
+
+/**
+ * 把提示词文本中与已高亮预设（角色/场景/道具）名称一致的部分包上 mark。
+ * 同一位置命中多个名称时优先匹配更长名称，避免短名称截断长名称。
+ */
+function buildPresetHighlightHtml(text, highlightItems) {
+  const source = String(text ?? '');
+  const entries = (highlightItems || [])
+    .filter(h => h && h.type && String(h.name || '').trim())
+    .map(h => ({
+      type: String(h.type).toUpperCase(),
+      cls: presetTypeClass(h.type),
+      name: String(h.name).trim(),
+      needle: String(h.name).trim().toLowerCase()
+    }))
+    .filter(h => h.needle)
+    .sort((a, b) => b.name.length - a.name.length);
+  if (!source || !entries.length) return escapeHtml(source);
+
+  const lower = source.toLowerCase();
+  let html = '';
+  let buffer = '';
+  let i = 0;
+  while (i < source.length) {
+    let hit = null;
+    for (const entry of entries) {
+      if (lower.startsWith(entry.needle, i)) {
+        hit = entry;
+        break;
+      }
+    }
+    if (hit) {
+      if (buffer) {
+        html += escapeHtml(buffer);
+        buffer = '';
+      }
+      const chunk = source.slice(i, i + hit.name.length);
+      const title = `预设${presetTypeLabel(hit.type)}：${hit.name}（点击预设列徽章可切换）`;
+      html += `<mark class="preset-mark preset-mark--${hit.cls}" title="${escapeHtml(title)}">${escapeHtml(chunk)}</mark>`;
+      i += hit.name.length;
+    } else {
+      buffer += source[i];
+      i += 1;
+    }
+  }
+  if (buffer) html += escapeHtml(buffer);
+  return html;
+}
+
+function getRowHighlightItems(textarea) {
+  const row = textarea?.closest?.('tr[data-shot-id]');
+  if (!row) return [];
+  return Array.from(row.querySelectorAll('.col-preset .preset-badge.highlighted'))
+    .map(el => ({
+      type: String(el.dataset.type || '').toUpperCase(),
+      name: String(el.dataset.name || '').trim()
+    }))
+    .filter(h => h.type && h.name);
+}
+
+function syncPromptBackdropScroll(textarea) {
+  const backdrop = textarea?.closest?.('.prompt-cell-wrap, .full-prompt-editor-wrap')
+    ?.querySelector('.prompt-highlight-backdrop');
+  if (!backdrop) return;
+  backdrop.scrollTop = textarea.scrollTop;
+  backdrop.scrollLeft = textarea.scrollLeft;
+}
+
+function refreshPromptHighlight(textarea, highlightItems) {
+  if (!textarea) return;
+  const backdrop = textarea.closest('.prompt-cell-wrap, .full-prompt-editor-wrap')
+    ?.querySelector('.prompt-highlight-backdrop');
+  if (!backdrop) return;
+  const items = highlightItems || getRowHighlightItems(textarea);
+  backdrop.innerHTML = buildPresetHighlightHtml(textarea.value || '', items);
+  syncPromptBackdropScroll(textarea);
+}
+
+function applyPresetHighlightsToRow(shotId, highlights) {
+  const row = document.querySelector(`tr[data-shot-id="${shotId}"]`);
+  if (!row) return;
+  const activeKeys = new Set(
+    (highlights || [])
+      .filter(h => h && h.type && h.name)
+      .map(h => `${String(h.type).toUpperCase()}:${String(h.name).trim()}`)
+  );
+  row.querySelectorAll('.col-preset .preset-badge').forEach(el => {
+    const key = `${String(el.dataset.type || '').toUpperCase()}:${String(el.dataset.name || '').trim()}`;
+    el.classList.toggle('highlighted', activeKeys.has(key));
+  });
+  const textarea = row.querySelector('.prompt-cell-edit');
+  if (textarea) refreshPromptHighlight(textarea);
+}
+
 function renderShotPresetCell(shot, presetItems) {
   if (!presetItems.length) {
     return '<span class="muted">暂无预设</span>';
   }
   const highlighted = new Set(
-    (shot.presetHighlights || [])
-      .filter(h => h && h.type && h.name)
-      .map(h => `${h.type}:${String(h.name).trim()}`)
+    getShotHighlightItems(shot).map(h => `${h.type}:${h.name}`)
   );
   return `<div class="cell-tags preset-badges">
     ${presetItems.map(it => {
       const active = highlighted.has(`${it.type}:${it.name}`);
       const imageAttr = it.imageUrl ? ` data-image-url="${escapeHtml(it.imageUrl)}"` : '';
-      const title = [it.description, it.imageUrl ? '悬停预览' : ''].filter(Boolean).join(' · ');
+      const titleParts = [it.description];
+      if (active) titleParts.push(it.imageUrl ? '已匹配 · 生图将用于垫图' : '已匹配 · 暂无公网预设图');
+      else titleParts.push('点击切换高亮');
+      if (it.imageUrl) titleParts.push('悬停预览');
+      const title = titleParts.filter(Boolean).join(' · ');
       return `<span class="preset-badge preset-badge--${it.cls}${active ? ' highlighted' : ''}"
         data-action="toggle-preset-highlight"
         data-shot-id="${shot.id}"
         data-type="${it.type}"
         data-name="${escapeHtml(it.name)}"${imageAttr}
-        title="${escapeHtml(title)}">${escapeHtml(it.name)}</span>`;
+        title="${escapeHtml(title)}">${active ? '<span class="preset-badge-check">✓</span>' : ''}${escapeHtml(it.name)}</span>`;
     }).join('')}
+  </div>`;
+}
+
+function renderShotPromptCell(shot) {
+  const text = shot.promptText || '';
+  const highlighted = buildPresetHighlightHtml(text, getShotHighlightItems(shot));
+  return `<div class="prompt-cell-wrap">
+    <div class="prompt-highlight-backdrop" aria-hidden="true">${highlighted}</div>
+    <textarea class="cell-edit prompt-cell-edit" data-shot-id="${shot.id}" data-field="promptText" spellcheck="false" title="失焦自动保存">${escapeHtml(text)}</textarea>
+    <button class="prompt-zoom-btn" type="button" data-action="open-prompt-modal" data-shot-id="${shot.id}" title="放大查看/编辑完整提示词" aria-label="放大查看完整提示词">
+      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="M15.5 15.5L21 21"></path></svg>
+    </button>
   </div>`;
 }
 
@@ -373,7 +665,23 @@ async function renderStory() {
   let preset = null;
   try { preset = await api(`/api/presets?novelId=${novelId}`); } catch (e) {}
   if (token !== storyRenderToken) return;
+  let storySetting = null;
+  try { storySetting = await api(`/api/comic-settings?novelId=${novelId}`); } catch (e) {}
+  if (token !== storyRenderToken) return;
+  let storyImageModels = [];
+  try { storyImageModels = await api('/api/gateway/models?capability=IMAGE_GEN'); } catch (e) {}
+  if (token !== storyRenderToken) return;
+  const configuredImageModelId = String(storySetting?.imageModelId || '').trim();
+  const activeImageModel = configuredImageModelId
+    ? findImageModelOption(storyImageModels, configuredImageModelId)
+    : null;
   const presetItems = getStoryPresetItems(preset);
+  const displayShots = shots.map(s => {
+    const stored = getShotHighlightItems(s);
+    if (stored.length || !s.promptText) return s;
+    const matched = matchPresetItemsToText(presetItems, s.promptText);
+    return matched.length ? { ...s, presetHighlights: matched } : s;
+  });
 
   const totalPages = storyPageSize > 0 ? Math.ceil(total / storyPageSize) : 1;
 
@@ -383,7 +691,7 @@ async function renderStory() {
         `<button class="btn" data-action="batch-infer">批量推理</button>
          <button class="btn teal" data-action="batch-generate">批量生图</button>
          <button class="btn" data-action="comic-settings">漫画设置</button>
-         <button class="btn gold" data-action="export">导出漫画</button>`)}
+         <button class="btn gold" data-action="export-comic" title="导出全部分镜主图为 ZIP，按 001~00n 命名">导出漫画</button>`)}
       <div class="storyboard">
         <table class="storyboard-table">
           <thead>
@@ -398,33 +706,28 @@ async function renderStory() {
             </tr>
           </thead>
           <tbody>
-            ${shots.length === 0 ? `<tr><td colspan="7" class="empty-row">暂无分镜，请从"小说库"打开小说并点击"导入剧本"</td></tr>` : ''}
-            ${shots.map(s => `
+            ${displayShots.length === 0 ? `<tr><td colspan="7" class="empty-row">暂无分镜，请从"小说库"打开小说并点击"导入剧本"</td></tr>` : ''}
+            ${displayShots.map(s => {
+              const refCtx = buildShotReferenceContext(s, presetItems, activeImageModel);
+              return `
               <tr data-shot-id="${s.id}">
                 <td class="col-seq"><span class="seq-num">${s.sequence}</span></td>
                 <td class="col-content"><textarea class="cell-edit" data-shot-id="${s.id}" data-field="originalText" title="失焦自动保存">${escapeHtml(s.originalText || '')}</textarea></td>
                 <td class="col-preset">${renderShotPresetCell(s, presetItems)}</td>
-                <td class="col-prompt">
-                  <div class="prompt-cell-wrap">
-                    <textarea class="cell-edit prompt-cell-edit" data-shot-id="${s.id}" data-field="promptText" title="失焦自动保存">${escapeHtml(s.promptText || '')}</textarea>
-                    <button class="prompt-zoom-btn" type="button" data-action="open-prompt-modal" data-shot-id="${s.id}" title="放大查看/编辑完整提示词" aria-label="放大查看完整提示词">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="M15.5 15.5L21 21"></path></svg>
-                    </button>
-                  </div>
-                </td>
+                <td class="col-prompt">${renderShotPromptCell(s)}</td>
                 <td class="col-main">
                   <div class="main-image-cell">
                     ${s.mainImageUrl
-                      ? `<img src="${s.mainImageUrl}" class="main-thumb" data-shot-id="${s.id}" data-action="preview-main" />`
+                      ? `<img src="${escapeHtml(s.mainImageUrl)}" class="main-thumb" data-shot-id="${s.id}" data-image-url="${escapeHtml(s.mainImageUrl)}" data-action="open-image-preview" title="点击预览图片" />`
                       : `<div class="empty-main">暂无主图</div>`}
                   </div>
                 </td>
                 <td class="col-alt">
                   <div class="alt-images-cell">
                     ${(s.altImageUrls || []).map(url =>
-                      `<img src="${url}" class="alt-thumb ${s.mainImageUrl === url ? 'selected' : ''}"
-                         data-shot-id="${s.id}" data-image-url="${url}" data-action="select-main-image"
-                         title="点击设为主图" />`
+                      `<img src="${escapeHtml(url)}" class="alt-thumb ${s.mainImageUrl === url ? 'selected' : ''}"
+                         data-shot-id="${s.id}" data-image-url="${escapeHtml(url)}" data-action="open-image-preview"
+                         title="点击预览图片" />`
                     ).join('')}
                     ${(s.altImageUrls || []).length === 0 ? '<div class="empty-alt">待生成</div>' : ''}
                   </div>
@@ -432,17 +735,19 @@ async function renderStory() {
                 <td class="col-op">
                   <div class="cell-actions">
                     <button class="btn-sm teal" data-action="infer-shot" data-shot-id="${s.id}" title="推理提示词" ${(s.state === 'INFERRING' || s.state === 'GENERATING') ? 'disabled' : ''}>${s.state === 'INFERRING' ? '推理中' : '推理词'}</button>
-                    <button class="btn-sm" data-action="generate-shot" data-shot-id="${s.id}" title="生成图片" ${(s.state === 'INFERRING' || s.state === 'GENERATING') ? 'disabled' : ''}>${s.state === 'GENERATING' ? '生图中' : '生图'}</button>
+                    ${renderShotGenerateButton(s, refCtx)}
                     <button class="btn-sm" data-action="edit-shot" data-shot-id="${s.id}" title="编辑分镜">编辑</button>
                     <button class="btn-sm danger" data-action="delete-shot" data-shot-id="${s.id}" title="删除分镜">删除</button>
                   </div>
                   <div class="shot-status-line">
                     <span class="shot-state state-${escapeHtml(String(s.state || '').toLowerCase())}">${escapeHtml(shotStateLabel(s.state))}</span>
+                    ${renderShotReferenceHint(s, refCtx)}
                     ${s.errorMessage ? `<span class="shot-error" title="${escapeHtml(s.errorMessage)}">${escapeHtml(s.errorMessage)}</span>` : ''}
                   </div>
                 </td>
               </tr>
-            `).join('')}
+            `;
+            }).join('')}
           </tbody>
         </table>
       </div>
@@ -493,6 +798,71 @@ function notify(msg) {
   toast.textContent = msg;
   toast.classList.add('show');
   setTimeout(() => toast.classList.remove('show'), 1800);
+}
+
+function parseDownloadFilename(disposition, fallback) {
+  if (!disposition) return fallback;
+  const utf8Match = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match && utf8Match[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch (e) {}
+  }
+  const plainMatch = disposition.match(/filename\s*=\s*"?([^";]+)"?/i);
+  if (plainMatch && plainMatch[1]) return plainMatch[1].trim();
+  return fallback;
+}
+
+async function exportComic(target) {
+  if (!currentNovelId) {
+    notify('请先选择小说');
+    return;
+  }
+  if (target && target.disabled) return;
+  const originalText = target ? target.textContent : '导出漫画';
+  if (target) {
+    target.disabled = true;
+    target.textContent = '导出中...';
+  }
+  try {
+    const resp = await fetch(`${API_BASE}/api/shots/export?novelId=${encodeURIComponent(currentNovelId)}`, {
+      cache: 'no-store'
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({ error: '导出失败' }));
+      throw new Error(err.message || err.error || `导出失败 (HTTP ${resp.status})`);
+    }
+    const blob = await resp.blob();
+    const filename = parseDownloadFilename(
+      resp.headers.get('Content-Disposition') || '',
+      `漫画-${currentNovelId}.zip`
+    );
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const exported = parseInt(resp.headers.get('X-Exported-Count') || '0', 10);
+    const skipped = parseInt(resp.headers.get('X-Skipped-Count') || '0', 10);
+    if (exported > 0) {
+      const range = `001~${String(exported).padStart(3, '0')}`;
+      notify(skipped > 0
+        ? `已导出 ${exported} 张漫画图片（${range}，跳过 ${skipped} 个无图或下载失败的分镜）`
+        : `已导出 ${exported} 张漫画图片（${range}）`);
+    } else {
+      notify('漫画已导出');
+    }
+  } catch (e) {
+    notify('导出失败: ' + (e.message || '未知错误'));
+  } finally {
+    if (target && target.isConnected) {
+      target.disabled = false;
+      target.textContent = originalText;
+    }
+  }
 }
 
 /**
@@ -668,10 +1038,13 @@ async function persistCellEdit(shotId, field, value) {
   const target = document.querySelector(`.cell-edit[data-shot-id="${shotId}"][data-field="${field}"]`);
   try {
     // 后端 PUT 为局部合并更新，只提交修改字段即可
-    await api(`/api/shots/${shotId}`, {
+    const updated = await api(`/api/shots/${shotId}`, {
       method: 'PUT',
       body: JSON.stringify({ [field]: value })
     });
+    if (field === 'promptText' && updated) {
+      applyPresetHighlightsToRow(shotId, updated.presetHighlights);
+    }
     if (target) {
       target.style.borderColor = 'var(--teal)';
       setTimeout(() => { if (target.isConnected) target.style.borderColor = ''; }, 800);
@@ -693,6 +1066,23 @@ async function flushPendingCellSave() {
   saveTimer = null;
   await persistCellEdit(job.shotId, job.field, job.value);
 }
+
+document.addEventListener('input', (e) => {
+  const target = e.target;
+  if (target.matches('.prompt-cell-edit')) {
+    refreshPromptHighlight(target);
+  }
+  if (target.matches('#full-prompt-editor')) {
+    refreshPromptHighlight(target, fullPromptHighlightItems);
+  }
+});
+
+document.addEventListener('scroll', (e) => {
+  const target = e.target;
+  if (target.matches && target.matches('.prompt-cell-edit, #full-prompt-editor')) {
+    syncPromptBackdropScroll(target);
+  }
+}, true);
 
 document.addEventListener('focusout', (e) => {
   const target = e.target;
@@ -865,9 +1255,21 @@ document.addEventListener('click', async (e) => {
         openModal('添加提示词', `
           <div class="form-grid">
             <div class="field full"><label>标题</label><input id="prompt-title" placeholder="请输入标题" /></div>
-            <div class="field"><label>分类</label><input id="prompt-category" placeholder="如：角色设定" /></div>
-            <div class="field"><label>内容</label><textarea id="prompt-content" placeholder="请输入内容"></textarea></div>
-          </div>`);
+            <div class="field"><label>分类</label><input id="prompt-category" list="prompt-category-options" placeholder="如：推理模板" /></div>
+            <div class="field full"><label>内容</label><textarea id="prompt-content" class="prompt-edit-content" placeholder="请输入内容"></textarea></div>
+            <div class="field full"><small class="prompt-template-hint">分类为「推理模板」时，内容必须同时包含 ## system 和 ## user 两段。</small></div>
+          </div>
+          <datalist id="prompt-category-options">
+            <option value="推理模板"></option>
+            <option value="角色设定"></option>
+            <option value="场景描述"></option>
+            <option value="情节发展"></option>
+            <option value="对话生成"></option>
+            <option value="画风描述"></option>
+            <option value="前后缀"></option>
+            <option value="爆款开头"></option>
+            <option value="其他"></option>
+          </datalist>`);
       } else if (currentView === 'styles') {
         openModal('新增画风', `
           <div class="form-grid">
@@ -924,6 +1326,31 @@ document.addEventListener('click', async (e) => {
       notify('提示词已复制');
       break;
 
+    case 'filter-prompt-category':
+      promptCategoryFilter = target.dataset.category || '全部';
+      await renderPrompts();
+      break;
+
+    case 'edit-prompt': {
+      const promptId = target.dataset.promptId;
+      if (promptId) await openPromptEditModal(parseInt(promptId));
+      break;
+    }
+
+    case 'delete-prompt': {
+      const promptId = parseInt(target.dataset.promptId);
+      if (!promptId) break;
+      if (!confirm(`确认删除提示词 #${promptId}？此操作不可恢复。`)) break;
+      try {
+        await api(`/api/prompts/${promptId}`, { method: 'DELETE' });
+        notify('提示词已删除');
+        await renderPrompts();
+      } catch (e) {
+        notify('删除失败: ' + e.message);
+      }
+      break;
+    }
+
     case 'toggle-account':
       const accId = target.dataset.id;
       try {
@@ -932,6 +1359,29 @@ document.addEventListener('click', async (e) => {
       } catch (e) {
         notify('操作失败');
       }
+      break;
+
+    case 'open-image-preview': {
+      const shotId = target.dataset.shotId;
+      const imageUrl = target.dataset.imageUrl || '';
+      if (shotId) await openShotImagePreview(shotId, imageUrl);
+      break;
+    }
+
+    case 'close-image-preview':
+      closeImagePreview();
+      break;
+
+    case 'image-preview-prev':
+      stepImagePreview(-1);
+      break;
+
+    case 'image-preview-next':
+      stepImagePreview(1);
+      break;
+
+    case 'image-preview-set-main':
+      await setImagePreviewMain();
       break;
 
     case 'select-main-image': {
@@ -951,9 +1401,19 @@ document.addEventListener('click', async (e) => {
     case 'infer-shot': {
       const shotId = target.dataset.shotId;
       if (!shotId) break;
+      await openInferTemplateModal(shotId);
+      break;
+    }
+
+    case 'submit-single-infer': {
+      const shotId = target.dataset.shotId;
+      if (!shotId) break;
+      const templateId = document.querySelector('#infer-template-select')?.value || '';
       try {
-        const res = await api(`/api/shots/${shotId}/infer`, { method: 'POST' });
+        const query = templateId ? `?templateId=${encodeURIComponent(templateId)}` : '';
+        const res = await api(`/api/shots/${shotId}/infer${query}`, { method: 'POST' });
         notify(res && res.submittedCount > 0 ? '已提交推理任务' : '该分镜当前不可推理');
+        modalRoot.innerHTML = '';
         renderStory();
       } catch (e) {
         notify('提交失败: ' + (e.message || '未知错误'));
@@ -963,7 +1423,11 @@ document.addEventListener('click', async (e) => {
 
     case 'generate-shot': {
       const shotId = target.dataset.shotId;
-      if (!shotId) break;
+      if (!shotId || target.disabled) break;
+      // 点击后立即禁用，防止连续点击重复提交抽卡请求
+      target.disabled = true;
+      const originalText = target.textContent;
+      target.textContent = '提交中...';
       try {
         const res = await api(`/api/shots/${shotId}/generate`, { method: 'POST' });
         const warnings = (res && res.warnings) || [];
@@ -972,8 +1436,12 @@ document.addEventListener('click', async (e) => {
         } else {
           notify('该分镜当前不可生图');
         }
-        renderStory();
+        await renderStory();
       } catch (e) {
+        if (target.isConnected) {
+          target.disabled = false;
+          target.textContent = originalText;
+        }
         notify('提交失败: ' + (e.message || '未知错误'));
       }
       break;
@@ -1067,27 +1535,35 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'batch-infer':
-      openBatchScopeModal('infer');
+      await openBatchScopeModal('infer');
       break;
 
     case 'batch-generate':
-      openBatchScopeModal('generate');
+      await openBatchScopeModal('generate');
+      break;
+
+    case 'export-comic':
+      await exportComic(target);
       break;
 
     case 'batch-scope': {
       const scope = target.dataset.scope;
       const type = target.dataset.type;
+      const templateId = type === 'infer' ? (document.querySelector('#batch-infer-template')?.value || '') : '';
       modalRoot.innerHTML = '';
       try {
-        const params = (scope === 'all' || storyPageSize <= 0)
+        let params = (scope === 'all' || storyPageSize <= 0)
           ? `novelId=${currentNovelId}&scope=all`
           : `novelId=${currentNovelId}&scope=page&page=${storyPage}&size=${storyPageSize}`;
+        if (templateId) params += `&templateId=${encodeURIComponent(templateId)}`;
         const endpoint = type === 'infer' ? '/api/shots/batch-infer' : '/api/shots/batch-generate';
         const res = await api(`${endpoint}?${params}`, { method: 'POST' });
         const count = res && typeof res.submittedCount === 'number' ? res.submittedCount : 0;
         const warnings = (res && res.warnings) || [];
         if (count > 0) {
           notify(warnings.length ? `已提交 ${count} 条；${warnings.join('；')}` : `已提交 ${count} 条`);
+        } else if (warnings.length) {
+          notify(warnings.join('；'));
         } else {
           notify('当前没有可处理的分镜');
         }
@@ -1122,7 +1598,10 @@ document.addEventListener('click', async (e) => {
           artStyleId: document.querySelector('#comic-art-style')?.value || null,
           prefixPrompt: document.querySelector('#comic-prefix')?.value || null,
           suffixPrompt: document.querySelector('#comic-suffix')?.value || null,
-          aspectRatio: document.querySelector('#comic-aspect-ratio')?.value || '9:16'
+          aspectRatio: document.querySelector('#comic-aspect-ratio')?.value || '9:16',
+          inferencePromptTemplateId: document.querySelector('#comic-prompt-template')?.value
+            ? parseInt(document.querySelector('#comic-prompt-template').value)
+            : null
         };
         await api('/api/comic-settings', { method: 'POST', body: JSON.stringify(body) });
         notify('漫画设置已保存');
@@ -1597,17 +2076,27 @@ async function handleSave() {
       const title = document.querySelector('#prompt-title').value;
       const category = document.querySelector('#prompt-category')?.value || '其他';
       const content = document.querySelector('#prompt-content')?.value || '';
+      const promptId = document.querySelector('#prompt-id')?.value || '';
 
-      if (title) {
-        await api('/api/prompts', {
-          method: 'POST',
-          body: JSON.stringify({ title, category, content })
-        });
-        notify('提示词已创建');
-        modalRoot.innerHTML = '';
-        renderPrompts();
+      if (!title) {
+        notify('请输入提示词标题');
         return;
       }
+      try {
+        const payload = { title, category, content };
+        if (promptId) {
+          await api(`/api/prompts/${promptId}`, { method: 'PUT', body: JSON.stringify(payload) });
+          notify('提示词已保存');
+        } else {
+          await api('/api/prompts', { method: 'POST', body: JSON.stringify(payload) });
+          notify('提示词已创建');
+        }
+        modalRoot.innerHTML = '';
+        renderPrompts();
+      } catch (e) {
+        notify('保存失败: ' + e.message);
+      }
+      return;
     }
 
     if (document.querySelector('#style-name')) {
@@ -1684,6 +2173,7 @@ async function handleSave() {
 
 // ========== 完整提示词弹窗 ==========
 let fullPromptShot = null;
+let fullPromptHighlightItems = [];
 
 function updateFullPromptCount() {
   const editor = document.querySelector('#full-prompt-editor');
@@ -1702,6 +2192,8 @@ async function openPromptModal(shotId) {
     const shot = await api(`/api/shots/${shotId}`);
     const promptText = cellValue !== null ? cellValue : (shot.promptText || '');
     fullPromptShot = shot;
+    fullPromptHighlightItems = getShotHighlightItems(shot);
+    const highlightedPrompt = buildPresetHighlightHtml(promptText, fullPromptHighlightItems);
     modalRoot.innerHTML = `
       <div class="modal-back full-prompt-back">
         <div class="modal full-prompt-modal">
@@ -1714,7 +2206,10 @@ async function openPromptModal(shotId) {
             </div>
           </div>
           <div class="full-prompt-body">
-            <textarea id="full-prompt-editor" class="full-prompt-editor" spellcheck="false" placeholder="请输入图片描述词…">${escapeHtml(promptText)}</textarea>
+            <div class="full-prompt-editor-wrap">
+              <div class="prompt-highlight-backdrop full-prompt-highlight-backdrop" aria-hidden="true">${highlightedPrompt}</div>
+              <textarea id="full-prompt-editor" class="full-prompt-editor" spellcheck="false" placeholder="请输入图片描述词…">${escapeHtml(promptText)}</textarea>
+            </div>
           </div>
           <div class="full-prompt-footer">
             <span class="full-prompt-hint">可直接编辑；关闭弹窗后自动更新列表并保存</span>
@@ -1747,20 +2242,27 @@ async function closePromptModal() {
   const shotId = shot ? shot.id : null;
   const originalPrompt = shot ? (shot.promptText || '') : '';
   fullPromptShot = null;
+  fullPromptHighlightItems = [];
   modalRoot.innerHTML = '';
 
   if (!shotId) return;
   // 关闭时立即把弹窗内的最新内容同步回分镜列表
   const cell = document.querySelector(`.cell-edit[data-shot-id="${shotId}"][data-field="promptText"]`);
-  if (cell) cell.value = value;
+  if (cell) {
+    cell.value = value;
+    refreshPromptHighlight(cell);
+  }
 
   if (!shot) return;
   try {
     // 后端 PUT 为局部合并更新，只提交 promptText 即可
-    await api(`/api/shots/${shotId}`, {
+    const updated = await api(`/api/shots/${shotId}`, {
       method: 'PUT',
       body: JSON.stringify({ promptText: value })
     });
+    if (updated) {
+      applyPresetHighlightsToRow(shotId, updated.presetHighlights);
+    }
     if (value !== originalPrompt) {
       notify('提示词已更新');
       if (cell) {
@@ -1802,6 +2304,152 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('click', (e) => {
   if (e.target && e.target.classList && e.target.classList.contains('full-prompt-back')) {
     closePromptModal();
+  }
+});
+
+// ========== 图片预览弹窗（主图/备选图） ==========
+let imagePreviewState = null;
+
+function buildShotGalleryUrls(shot) {
+  const urls = [];
+  const add = (url) => {
+    const value = String(url || '').trim();
+    if (value && !urls.includes(value)) urls.push(value);
+  };
+  add(shot?.mainImageUrl);
+  (shot?.altImageUrls || []).forEach(add);
+  return urls;
+}
+
+function closeImagePreview() {
+  imagePreviewState = null;
+  modalRoot.innerHTML = '';
+}
+
+function renderImagePreviewModal() {
+  const state = imagePreviewState;
+  if (!state || !state.urls.length) return;
+  const currentUrl = state.urls[state.index];
+  const isMain = !!currentUrl && currentUrl === state.mainUrl;
+  const total = state.urls.length;
+  const hasPrev = state.index > 0;
+  const hasNext = state.index < total - 1;
+  modalRoot.innerHTML = `
+    <div class="image-preview-back">
+      <div class="image-preview-modal" role="dialog" aria-modal="true" aria-label="图片预览">
+        <div class="image-preview-header">
+          <div class="image-preview-title">
+            第 ${state.shot.sequence} 镜
+            <span class="image-preview-role">${isMain ? '主图' : '备选图'}</span>
+            <small>${state.index + 1} / ${total}</small>
+          </div>
+          <button class="image-preview-close" type="button" data-action="close-image-preview" title="关闭" aria-label="关闭">✕</button>
+        </div>
+        <div class="image-preview-stage">
+          <button class="image-preview-nav prev" type="button" data-action="image-preview-prev" title="上一张" aria-label="上一张" ${hasPrev ? '' : 'disabled'}>‹</button>
+          <img class="image-preview-img" src="${escapeHtml(currentUrl)}" alt="第 ${state.shot.sequence} 镜图片预览" />
+          <button class="image-preview-nav next" type="button" data-action="image-preview-next" title="下一张" aria-label="下一张" ${hasNext ? '' : 'disabled'}>›</button>
+        </div>
+        <div class="image-preview-footer">
+          <span class="image-preview-hint">← / → 切换图片 · Esc 关闭</span>
+          <button class="btn image-preview-set-main ${isMain ? '' : 'teal'}" type="button"
+            ${isMain ? 'disabled' : 'data-action="image-preview-set-main"'}
+            data-main-url="${escapeHtml(currentUrl)}">${isMain ? '当前主图' : '设为主图'}</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function openShotImagePreview(shotId, imageUrl) {
+  if (!shotId) return;
+  try {
+    const shot = await api(`/api/shots/${shotId}`);
+    const urls = buildShotGalleryUrls(shot);
+    const clickedUrl = String(imageUrl || '').trim();
+    if (clickedUrl && !urls.includes(clickedUrl)) urls.push(clickedUrl);
+    if (!urls.length) {
+      notify('暂无可预览图片');
+      return;
+    }
+    const index = clickedUrl ? Math.max(0, urls.indexOf(clickedUrl)) : 0;
+    imagePreviewState = {
+      shot,
+      urls,
+      index,
+      mainUrl: String(shot.mainImageUrl || '').trim()
+    };
+    renderImagePreviewModal();
+  } catch (e) {
+    notify('加载图片失败: ' + e.message);
+  }
+}
+
+function stepImagePreview(delta) {
+  const state = imagePreviewState;
+  if (!state) return;
+  const nextIndex = Math.min(state.urls.length - 1, Math.max(0, state.index + delta));
+  if (nextIndex === state.index) return;
+  state.index = nextIndex;
+  renderImagePreviewModal();
+}
+
+function syncImagePreviewMainState() {
+  const state = imagePreviewState;
+  const modal = modalRoot.querySelector('.image-preview-modal');
+  if (!state || !modal) return;
+  const currentUrl = state.urls[state.index];
+  const isMain = !!currentUrl && currentUrl === state.mainUrl;
+  const roleEl = modal.querySelector('.image-preview-role');
+  if (roleEl) roleEl.textContent = isMain ? '主图' : '备选图';
+  const btn = modal.querySelector('.image-preview-set-main');
+  if (btn) {
+    btn.disabled = isMain;
+    btn.classList.toggle('teal', !isMain);
+    btn.textContent = isMain ? '当前主图' : '设为主图';
+    if (isMain) btn.removeAttribute('data-action');
+    else btn.setAttribute('data-action', 'image-preview-set-main');
+  }
+}
+
+async function setImagePreviewMain() {
+  const state = imagePreviewState;
+  if (!state) return;
+  const url = state.urls[state.index];
+  if (!url || url === state.mainUrl) return;
+  const btn = modalRoot.querySelector('.image-preview-set-main');
+  if (btn) btn.disabled = true;
+  try {
+    const updated = await api(`/api/shots/${state.shot.id}/select-main-image?imageUrl=${encodeURIComponent(url)}`, { method: 'POST' });
+    if (!imagePreviewState || imagePreviewState !== state) return;
+    if (updated) state.shot = updated;
+    state.mainUrl = url;
+    syncImagePreviewMainState();
+    notify('设为主图成功');
+    // 后台刷新分镜列表，不影响当前打开的预览框
+    renderStory();
+  } catch (e) {
+    if (btn) btn.disabled = false;
+    notify('设为主图失败: ' + e.message);
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (!imagePreviewState) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    closeImagePreview();
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    stepImagePreview(-1);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    stepImagePreview(1);
+  }
+});
+
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('image-preview-back')) {
+    closeImagePreview();
   }
 });
 
@@ -2689,10 +3337,10 @@ async function openComicSettings() {
       <div class="modal comic-settings-modal">
         <h2>漫画设置</h2>
         <div class="form-grid">
-          <div class="field full"><label>图片推导词</label>
+          <div class="field full"><label>默认推理模板</label>
             <select id="comic-prompt-template">
-              <option value="">-- 选择推导词模板 --</option>
-              ${prompts.map(p => `<option value="${p.id}" ${setting.promptTemplateId == p.id ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
+              <option value="">-- 使用默认模板 --</option>
+              ${prompts.filter(p => (p.category || '').trim() === '推理模板').map(p => `<option value="${p.id}" ${String(setting.inferencePromptTemplateId ?? '') === String(p.id) ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>文本推理模型</label>
@@ -2704,7 +3352,7 @@ async function openComicSettings() {
           <div class="field"><label>图片推理模型</label>
             <select id="comic-image-model">
               <option value="">-- 选择图片模型 --</option>
-              ${imageModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.imageModelId === m.id ? 'selected' : ''}>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}</option>`).join('')}
+              ${imageModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.imageModelId === m.id ? 'selected' : ''}>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}${modelSupportsReference(m) ? '（支持垫图）' : '（不支持垫图）'}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>默认画风</label>
@@ -2741,13 +3389,79 @@ async function openComicSettings() {
     </div>`;
 }
 
-// ========== 批量操作范围选择弹窗 ==========
-function openBatchScopeModal(actionType) {
-  if (!currentNovelId) { notify('请先选择小说'); return; }
+// ========== 推理模板选择弹窗 ==========
+async function loadInferTemplateOptions() {
+  let templates = [];
+  let setting = {};
+  try {
+    templates = await api(`/api/prompts?category=${encodeURIComponent('推理模板')}`);
+  } catch (e) {
+    templates = [];
+  }
+  if (!Array.isArray(templates)) templates = [];
+  try {
+    setting = await api(`/api/comic-settings?novelId=${currentNovelId}`);
+  } catch (e) {
+    setting = {};
+  }
+  const defaultId = setting && setting.inferencePromptTemplateId != null
+    ? setting.inferencePromptTemplateId
+    : null;
+  return { templates, defaultId };
+}
+
+function renderInferTemplateOptions(templates, selectedId) {
+  const selected = selectedId != null ? String(selectedId) : '';
+  const exists = templates.some(t => String(t.id) === selected);
+  let html = `<option value="" ${selected === '' ? 'selected' : ''}>-- 使用默认推理模板 --</option>`;
+  if (selected !== '' && !exists) {
+    html += `<option value="${escapeHtml(selected)}" selected>模板已失效（#${escapeHtml(selected)}），请重新选择</option>`;
+  }
+  html += templates.map(t => {
+    const label = escapeHtml(t.title || `模板 #${t.id}`);
+    return `<option value="${t.id}" ${String(t.id) === selected ? 'selected' : ''}>${label}</option>`;
+  }).join('');
+  return html;
+}
+
+async function openInferTemplateModal(shotId) {
+  const data = await loadInferTemplateOptions();
   modalRoot.innerHTML = `
     <div class="modal-back">
-      <div class="modal" style="width:min(400px,90vw)">
+      <div class="modal" style="width:min(480px,92vw)">
+        <h2>推理图片描述词</h2>
+        <div class="form-grid">
+          <div class="field full"><label>推理提示词模板</label>
+            <select id="infer-template-select">${renderInferTemplateOptions(data.templates, data.defaultId)}</select>
+          </div>
+        </div>
+        <p style="color:#888;font-size:12px;margin:8px 0 0">默认模板来自漫画设置，可在此临时切换本次使用的模板。</p>
+        <div class="modal-foot">
+          <button class="btn" data-close>取消</button>
+          <button class="btn teal" data-action="submit-single-infer" data-shot-id="${shotId}">开始推理</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+// ========== 批量操作范围选择弹窗 ==========
+async function openBatchScopeModal(actionType) {
+  if (!currentNovelId) { notify('请先选择小说'); return; }
+  let templateField = '';
+  if (actionType === 'infer') {
+    const data = await loadInferTemplateOptions();
+    templateField = `
+      <div class="form-grid" style="margin-bottom:16px">
+        <div class="field full"><label>推理提示词模板</label>
+          <select id="batch-infer-template">${renderInferTemplateOptions(data.templates, data.defaultId)}</select>
+        </div>
+      </div>`;
+  }
+  modalRoot.innerHTML = `
+    <div class="modal-back">
+      <div class="modal" style="width:min(440px,92vw)">
         <h2>${actionType === 'infer' ? '批量推理提示词' : '批量生图'}</h2>
+        ${templateField}
         <p style="color:#aaa;margin:10px 0 20px">选择操作范围：</p>
         <div style="display:flex;flex-direction:column;gap:12px">
           <button class="btn teal" style="width:100%;padding:14px" data-action="batch-scope" data-scope="page" data-type="${actionType}">

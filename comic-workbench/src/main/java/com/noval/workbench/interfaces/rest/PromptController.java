@@ -36,18 +36,26 @@ public class PromptController {
     }
 
     @PostMapping
-    public PromptResponse create(@RequestBody PromptRequest request) {
-        Prompt prompt = promptService.create(request.toDomain());
-        return PromptResponse.from(prompt);
+    public ResponseEntity<?> create(@RequestBody PromptRequest request) {
+        try {
+            Prompt prompt = promptService.create(request.toDomain());
+            return ResponseEntity.ok((Object) PromptResponse.from(prompt));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
     }
 
     @PutMapping("/{id}")
     public ResponseEntity<?> update(@PathVariable Long id, @RequestBody PromptRequest request) {
         if (!promptService.getById(id).isPresent()) {
-            return ResponseEntity.status(404).body(new ErrorResponse("Not Found", "提示词不存在"));
+            return ResponseEntity.status(404).body((Object) new ErrorResponse("Not Found", "提示词不存在"));
         }
-        Prompt updated = promptService.update(id, request.toDomain());
-        return ResponseEntity.ok(PromptResponse.from(updated));
+        try {
+            Prompt updated = promptService.update(id, request.toDomain());
+            return ResponseEntity.ok((Object) PromptResponse.from(updated));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest().body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
     }
 
     @DeleteMapping("/{id}")

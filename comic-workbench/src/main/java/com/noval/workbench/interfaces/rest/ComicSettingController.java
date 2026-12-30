@@ -2,12 +2,12 @@ package com.noval.workbench.interfaces.rest;
 
 import com.noval.workbench.application.ComicSettingService;
 import com.noval.workbench.domain.model.ComicSetting;
+import com.noval.workbench.interfaces.rest.dto.ComicSettingRequest;
+import com.noval.workbench.interfaces.rest.dto.ComicSettingResponse;
+import com.noval.workbench.interfaces.rest.dto.ErrorResponse;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -24,42 +24,32 @@ public class ComicSettingController {
     }
 
     @GetMapping
-    public ResponseEntity<?> getByNovel(@RequestParam Long novelId) {
+    public ResponseEntity<ComicSettingResponse> getByNovel(@RequestParam Long novelId) {
         return comicSettingService.getByNovelId(novelId)
-                .map(s -> ResponseEntity.ok((Object) toMap(s)))
-                .orElse(ResponseEntity.ok((Object) new HashMap<>()));
+                .map(s -> ResponseEntity.ok(ComicSettingResponse.from(s)))
+                .orElseGet(() -> ResponseEntity.ok(new ComicSettingResponse()));
     }
 
     @PostMapping
-    public ResponseEntity<?> save(@RequestBody Map<String, Object> body) {
-        Long novelId = ((Number) body.get("novelId")).longValue();
-
+    public ResponseEntity<?> save(@RequestBody ComicSettingRequest request) {
+        if (request.getNovelId() == null) {
+            return ResponseEntity.badRequest().body(new ErrorResponse("Bad Request", "novelId 不能为空"));
+        }
+        Long novelId = request.getNovelId();
         Optional<ComicSetting> existing = comicSettingService.getByNovelId(novelId);
         ComicSetting setting = new ComicSetting.Builder()
                 .id(existing.map(ComicSetting::getId).orElse(null))
                 .novelId(novelId)
-                .textModelId((String) body.get("textModelId"))
-                .imageModelId((String) body.get("imageModelId"))
-                .artStyleId((String) body.get("artStyleId"))
-                .prefixPrompt((String) body.get("prefixPrompt"))
-                .suffixPrompt((String) body.get("suffixPrompt"))
-                .aspectRatio((String) body.get("aspectRatio"))
+                .textModelId(request.getTextModelId())
+                .imageModelId(request.getImageModelId())
+                .artStyleId(request.getArtStyleId())
+                .prefixPrompt(request.getPrefixPrompt())
+                .suffixPrompt(request.getSuffixPrompt())
+                .aspectRatio(request.getAspectRatio())
+                .inferencePromptTemplateId(request.getInferencePromptTemplateId())
                 .build();
 
         ComicSetting saved = comicSettingService.save(setting);
-        return ResponseEntity.ok((Object) toMap(saved));
-    }
-
-    private Map<String, Object> toMap(ComicSetting s) {
-        Map<String, Object> map = new LinkedHashMap<>();
-        map.put("id", s.getId());
-        map.put("novelId", s.getNovelId());
-        map.put("textModelId", s.getTextModelId());
-        map.put("imageModelId", s.getImageModelId());
-        map.put("artStyleId", s.getArtStyleId());
-        map.put("prefixPrompt", s.getPrefixPrompt());
-        map.put("suffixPrompt", s.getSuffixPrompt());
-        map.put("aspectRatio", s.getAspectRatio());
-        return map;
+        return ResponseEntity.ok((Object) ComicSettingResponse.from(saved));
     }
 }

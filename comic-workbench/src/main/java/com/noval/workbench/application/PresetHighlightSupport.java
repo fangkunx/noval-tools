@@ -3,6 +3,7 @@ package com.noval.workbench.application;
 import com.noval.workbench.domain.model.Preset;
 import com.noval.workbench.domain.model.PresetHighlight;
 import com.noval.workbench.domain.model.PresetItem;
+import com.noval.workbench.domain.model.PresetReference;
 import com.noval.workbench.domain.model.PresetType;
 
 import java.util.ArrayList;
@@ -85,13 +86,14 @@ public final class PresetHighlightSupport {
     }
 
     /**
-     * 解析高亮项当前可用的公网图片地址：
-     * 按 角色 → 场景 → 道具 的预设顺序收集，imageUrl 必须是 http(s)，按 URL 去重，不设数量上限。
+     * 解析高亮项当前可用的公网垫图参考：
+     * 按 角色 → 场景 → 道具 的预设顺序收集，每个高亮项只取当前主图 imageUrl，
+     * imageUrl 必须是 http(s)，按 URL 去重，不设数量上限。
      */
-    public static List<String> resolvePublicImageUrls(Preset preset, List<PresetHighlight> highlights) {
-        List<String> urls = new ArrayList<>();
+    public static List<PresetReference> resolveReferences(Preset preset, List<PresetHighlight> highlights) {
+        List<PresetReference> references = new ArrayList<>();
         if (preset == null || highlights == null || highlights.isEmpty()) {
-            return urls;
+            return references;
         }
         Set<String> keys = new HashSet<>();
         for (PresetHighlight highlight : highlights) {
@@ -104,15 +106,15 @@ public final class PresetHighlightSupport {
             }
         }
         if (keys.isEmpty()) {
-            return urls;
+            return references;
         }
-        collectPublicUrls(urls, keys, preset.getCharacters(), PresetType.CHARACTER);
-        collectPublicUrls(urls, keys, preset.getScenes(), PresetType.SCENE);
-        collectPublicUrls(urls, keys, preset.getProps(), PresetType.PROP);
-        return urls;
+        collectReferences(references, keys, preset.getCharacters(), PresetType.CHARACTER);
+        collectReferences(references, keys, preset.getScenes(), PresetType.SCENE);
+        collectReferences(references, keys, preset.getProps(), PresetType.PROP);
+        return references;
     }
 
-    private static void collectPublicUrls(List<String> urls, Set<String> keys,
+    private static void collectReferences(List<PresetReference> references, Set<String> keys,
                                           List<PresetItem> items, PresetType type) {
         if (items == null) {
             return;
@@ -129,10 +131,53 @@ public final class PresetHighlightSupport {
             if (!isPublicImageUrl(url)) {
                 continue;
             }
-            if (!urls.contains(url)) {
-                urls.add(url);
+            if (containsUrl(references, url)) {
+                continue;
+            }
+            references.add(new PresetReference(type, name, url));
+        }
+    }
+
+    private static boolean containsUrl(List<PresetReference> references, String url) {
+        for (PresetReference reference : references) {
+            if (reference != null && url.equals(reference.getImageUrl())) {
+                return true;
             }
         }
+        return false;
+    }
+
+    /**
+     * 提取参考图 URL 顺序列表。
+     */
+    public static List<String> resolvePublicImageUrls(Preset preset, List<PresetHighlight> highlights) {
+        List<String> urls = new ArrayList<>();
+        for (PresetReference reference : resolveReferences(preset, highlights)) {
+            urls.add(reference.getImageUrl());
+        }
+        return urls;
+    }
+
+    /**
+     * 生成图生图提示词的垫图说明：按顺序标注第几张图对应哪个角色/场景/道具，
+     * 并要求保持参考图中的外观、服装与风格一致。
+     */
+    public static String buildReferencePromptBlock(List<PresetReference> references) {
+        if (references == null || references.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder("参考图说明：");
+        for (int i = 0; i < references.size(); i++) {
+            PresetReference ref = references.get(i);
+            if (i > 0) {
+                sb.append("、");
+            }
+            String label = ref.getType() != null ? ref.getType().getLabel() : "参考";
+            sb.append("图").append(i + 1).append("是").append(label)
+                    .append("「").append(ref.getName()).append("」设定图");
+        }
+        sb.append("。请严格保持角色、服装、场景、道具与参考图一致，据此生成以下画面：");
+        return sb.toString();
     }
 
     public static boolean isPublicImageUrl(String url) {

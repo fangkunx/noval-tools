@@ -52,6 +52,26 @@
 .alt-thumb{width:60px;height:60px;object-fit:cover;border-radius:3px;border:2px solid transparent;cursor:pointer;transition:border-color .2s}
 .alt-thumb:hover{border-color:var(--teal)}
 .alt-thumb.selected{border-color:var(--gold)}
+/* 图片预览弹窗（主图/备选图居中大图 + 图集切换） */
+.image-preview-back{position:fixed;top:0;right:0;bottom:0;left:0;z-index:30;background:rgba(0,0,0,.86);display:flex;align-items:center;justify-content:center;padding:24px}
+.image-preview-modal{width:min(1100px,94vw);height:min(90vh,900px);max-height:94vh;display:flex;flex-direction:column;background:#1f1f1f;border:1px solid #444;border-radius:8px;overflow:hidden;box-shadow:0 18px 60px rgba(0,0,0,.6)}
+.image-preview-header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid #333;background:#181818;flex-shrink:0}
+.image-preview-title{display:flex;align-items:center;gap:8px;color:var(--teal);font-weight:600;font-size:15px}
+.image-preview-title small{color:#8899aa;font-weight:400;font-size:12px}
+.image-preview-role{font-size:11px;font-weight:600;padding:2px 8px;border-radius:4px;border:1px solid #b08a3a;color:#e6c069;background:rgba(199,154,59,.12)}
+.image-preview-close{width:30px;height:30px;border:1px solid #4a4a4a;background:#252525;color:#ddd;border-radius:5px;cursor:pointer;font-size:14px;line-height:1}
+.image-preview-close:hover{background:#333;color:#fff;border-color:#666}
+.image-preview-stage{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#111;padding:16px 62px}
+.image-preview-img{display:block;max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;border-radius:4px;box-shadow:0 8px 32px rgba(0,0,0,.55);user-select:none}
+.image-preview-nav{position:absolute;top:50%;transform:translateY(-50%);width:40px;height:64px;border:1px solid #444;background:rgba(30,30,30,.85);color:#ddd;font-size:30px;line-height:1;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:1;padding:0}
+.image-preview-nav.prev{left:10px}
+.image-preview-nav.next{right:10px}
+.image-preview-nav:hover:not(:disabled){background:rgba(0,191,162,.25);border-color:var(--teal);color:#fff}
+.image-preview-nav:disabled{opacity:.25;cursor:default}
+.image-preview-footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-top:1px solid #333;background:#181818;flex-shrink:0}
+.image-preview-hint{font-size:12px;color:#888}
+.image-preview-set-main{padding:8px 18px;font-size:13px}
+@media (max-width:640px){.image-preview-back{padding:10px}.image-preview-stage{padding:12px 44px}.image-preview-hint{display:none}.image-preview-footer{justify-content:flex-end}}
 .empty-alt{color:#666;font-size:11px}
 .cell-actions{display:flex;flex-direction:column;gap:6px}
 .btn-sm{padding:4px 8px;font-size:11px;border-radius:3px;border:1px solid #555;background:#2b2b2b;color:#ddd;cursor:pointer}
@@ -191,6 +211,7 @@
 .shot-state.state-generated{background:#1f4a3b;color:#6ff0c8}
 .shot-state.state-failed{background:#5a2323;color:#ff9b9b}
 .shot-error{font-size:11px;color:#ff9b9b;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.shot-ref-hint{font-size:11px;padding:1px 6px;border-radius:3px;background:#1d3a44;color:#7fe3f0;border:1px solid #2b5a68;white-space:nowrap;cursor:help}
 button:disabled{opacity:.5;cursor:not-allowed}
 .novel-card .novel-delete-btn{position:absolute;left:12px;top:10px;z-index:1}
 .sp-plot-title-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}.sp-plot-title-row .sp-block-title{margin-bottom:0}
@@ -238,8 +259,19 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .preset-badge--scene.highlighted{background:#4c9a4c;border-color:#4c9a4c;color:#fff}
 .preset-badge--prop.highlighted{background:#c79a3b;border-color:#c79a3b;color:#1a1200}
 /* 分镜台图片描述词列：放大镜按钮 + 完整提示词弹窗 */
-.prompt-cell-wrap{position:relative}
-.prompt-cell-edit{padding-right:28px;padding-bottom:22px}
+.prompt-cell-wrap{position:relative;background:#1a1a1a;border-radius:3px}
+.prompt-cell-wrap:focus-within{background:#1e1e1e}
+.prompt-highlight-backdrop{position:absolute;top:0;right:0;bottom:0;left:0;z-index:0;box-sizing:border-box;padding:6px 28px 22px 8px;border:1px solid transparent;border-radius:3px;color:transparent;font-size:13px;line-height:1.5;font-family:"Microsoft YaHei",system-ui,sans-serif;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;overflow:hidden;pointer-events:none;user-select:none}
+.prompt-cell-edit{position:relative;z-index:1;padding-right:28px;padding-bottom:22px;background:transparent;color:#ddd;caret-color:#e6e6e6}
+.prompt-cell-edit:focus{background:transparent}
+.prompt-cell-edit::selection{background:rgba(0,191,162,.35)}
+.preset-mark{padding:0;border-radius:2px;color:transparent}
+.preset-mark--character{background:rgba(58,143,183,.34);box-shadow:inset 0 -1px 0 #3a8fb7}
+.preset-mark--scene{background:rgba(76,154,76,.32);box-shadow:inset 0 -1px 0 #4c9a4c}
+.preset-mark--prop{background:rgba(199,154,59,.34);box-shadow:inset 0 -1px 0 #c79a3b}
+.preset-badge-check{margin-right:3px;font-size:10px;line-height:1}
+.full-prompt-editor-wrap{position:relative;flex:1;min-height:0;display:flex;background:#1a1a1a;border-radius:5px}
+.full-prompt-highlight-backdrop{padding:14px 16px;border-radius:5px;color:transparent;font-size:13.5px;line-height:1.8;font-family:"Microsoft YaHei",system-ui,sans-serif}
 .prompt-zoom-btn{position:absolute;right:4px;bottom:4px;z-index:1;width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;background:rgba(28,28,28,.92);border:1px solid #6a5a2a;border-radius:4px;color:var(--gold);cursor:pointer;transition:background .15s,border-color .15s,color .15s,box-shadow .15s}
 .prompt-zoom-btn:hover{background:var(--gold);border-color:var(--gold);color:#3b2900;box-shadow:0 0 8px rgba(245,202,55,.45)}
 .prompt-zoom-btn:active{transform:scale(.95)}
@@ -251,10 +283,17 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .full-prompt-tools{display:flex;align-items:center;gap:10px}
 .full-prompt-count{font-size:12px;color:#8899aa;min-width:54px;text-align:right}
 .full-prompt-body{flex:1;min-height:0;padding:14px 18px 10px;display:flex}
-.full-prompt-editor{flex:1;width:100%;min-height:0;resize:none;outline:none;background:#1a1a1a;border:1px solid #444;border-radius:5px;color:#e6e6e6;padding:14px 16px;font-size:13.5px;line-height:1.8;font-family:"Microsoft YaHei",system-ui,sans-serif;white-space:pre-wrap;overflow:auto}
-.full-prompt-editor:focus{border-color:var(--teal);box-shadow:0 0 0 1px rgba(0,241,195,.15)}
+.full-prompt-editor{position:relative;z-index:1;flex:1;width:100%;min-height:0;resize:none;outline:none;background:transparent;border:1px solid #444;border-radius:5px;color:#e6e6e6;caret-color:#e6e6e6;padding:14px 16px;font-size:13.5px;line-height:1.8;font-family:"Microsoft YaHei",system-ui,sans-serif;white-space:pre-wrap;overflow:auto}
+.full-prompt-editor:focus{border-color:var(--teal);box-shadow:0 0 0 1px rgba(0,241,195,.15);background:transparent}
+.full-prompt-editor::selection{background:rgba(0,191,162,.35)}
 .full-prompt-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 18px;border-top:1px solid #3a3a3a;background:#1f1f1f;flex-shrink:0}
 .full-prompt-hint{font-size:12px;color:#888}
 .full-prompt-actions{display:flex;align-items:center;gap:8px}
 .full-prompt-actions .btn{padding:7px 14px;font-size:13px}
 @media (max-width:640px){.full-prompt-modal{width:96vw;height:92vh}.full-prompt-hint{display:none}.full-prompt-footer{justify-content:flex-end}}
+/* 我的提示词：推理模板管理 */
+.prompt-card-preview{white-space:pre-wrap;max-height:150px;overflow:hidden;color:#b8c2cc;line-height:1.6}
+.prompt-card-actions{margin-left:auto;display:inline-flex;align-items:center;gap:6px}
+.prompt-edit-modal{width:min(920px,94vw);max-height:90vh;display:flex;flex-direction:column}
+.prompt-edit-content{min-height:360px;max-height:56vh;line-height:1.65;font-family:Consolas,"Microsoft YaHei",monospace;resize:vertical}
+.prompt-template-hint{color:#8899aa;font-size:12px}

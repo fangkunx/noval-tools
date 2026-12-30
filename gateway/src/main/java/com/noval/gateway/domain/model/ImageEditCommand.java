@@ -1,5 +1,9 @@
 package com.noval.gateway.domain.model;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 /**
  * Immutable image edit command object (image-to-image).
  */
@@ -7,7 +11,8 @@ public class ImageEditCommand {
 
     private final String model;
     private final String prompt;
-    private final String image;        // Base64 encoded image or URL
+    private final String image;        // Base64 encoded image or URL (single image, backward compatible)
+    private final List<String> images; // Base64 encoded images or URLs (multi reference images)
     private final String mask;         // Base64 encoded mask or URL (optional)
     private final Integer n;
     private final String size;
@@ -18,6 +23,9 @@ public class ImageEditCommand {
         this.model = builder.model;
         this.prompt = builder.prompt;
         this.image = builder.image;
+        this.images = builder.images == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(builder.images));
         this.mask = builder.mask;
         this.n = builder.n;
         this.size = builder.size;
@@ -34,7 +42,28 @@ public class ImageEditCommand {
     }
 
     public String getImage() {
-        return image;
+        if (image != null && !image.isEmpty()) {
+            return image;
+        }
+        return images.isEmpty() ? null : images.get(0);
+    }
+
+    /**
+     * 全部参考图：优先返回多图列表；未设置多图时退回单图 image。
+     */
+    public List<String> getImages() {
+        List<String> result = new ArrayList<>();
+        if (images != null && !images.isEmpty()) {
+            for (String item : images) {
+                if (item != null && !item.trim().isEmpty()) {
+                    result.add(item.trim());
+                }
+            }
+        }
+        if (result.isEmpty() && image != null && !image.trim().isEmpty()) {
+            result.add(image.trim());
+        }
+        return result;
     }
 
     public String getMask() {
@@ -65,6 +94,7 @@ public class ImageEditCommand {
         private String model;
         private String prompt;
         private String image;
+        private List<String> images;
         private String mask;
         private Integer n = 1;
         private String size;  // 默认为 null，由 Provider 根据模型设置默认值
@@ -83,6 +113,11 @@ public class ImageEditCommand {
 
         public Builder image(String image) {
             this.image = image;
+            return this;
+        }
+
+        public Builder images(List<String> images) {
+            this.images = images == null ? null : new ArrayList<>(images);
             return this;
         }
 
@@ -115,8 +150,18 @@ public class ImageEditCommand {
             if (prompt == null || prompt.isEmpty()) {
                 throw new IllegalArgumentException("Prompt cannot be empty");
             }
-            if (image == null || image.isEmpty()) {
-                throw new IllegalArgumentException("Image cannot be empty");
+            boolean hasSingle = image != null && !image.trim().isEmpty();
+            boolean hasMultiple = false;
+            if (images != null) {
+                for (String item : images) {
+                    if (item != null && !item.trim().isEmpty()) {
+                        hasMultiple = true;
+                        break;
+                    }
+                }
+            }
+            if (!hasSingle && !hasMultiple) {
+                throw new IllegalArgumentException("At least one image is required");
             }
             return new ImageEditCommand(this);
         }

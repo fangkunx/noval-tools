@@ -12,6 +12,7 @@ public class ComicSetting {
     private final String prefixPrompt;
     private final String suffixPrompt;
     private final String aspectRatio;
+    private final Long inferencePromptTemplateId;
 
     private ComicSetting(Builder builder) {
         this.id = builder.id;
@@ -22,6 +23,7 @@ public class ComicSetting {
         this.prefixPrompt = builder.prefixPrompt;
         this.suffixPrompt = builder.suffixPrompt;
         this.aspectRatio = builder.aspectRatio;
+        this.inferencePromptTemplateId = builder.inferencePromptTemplateId;
     }
 
     public Long getId() { return id; }
@@ -32,6 +34,7 @@ public class ComicSetting {
     public String getPrefixPrompt() { return prefixPrompt; }
     public String getSuffixPrompt() { return suffixPrompt; }
     public String getAspectRatio() { return aspectRatio; }
+    public Long getInferencePromptTemplateId() { return inferencePromptTemplateId; }
 
     public static Builder builder() { return new Builder(); }
 
@@ -44,6 +47,7 @@ public class ComicSetting {
         private String prefixPrompt;
         private String suffixPrompt;
         private String aspectRatio;
+        private Long inferencePromptTemplateId;
 
         public Builder id(Long id) { this.id = id; return this; }
         public Builder novelId(Long novelId) { this.novelId = novelId; return this; }
@@ -53,6 +57,7 @@ public class ComicSetting {
         public Builder prefixPrompt(String prefixPrompt) { this.prefixPrompt = prefixPrompt; return this; }
         public Builder suffixPrompt(String suffixPrompt) { this.suffixPrompt = suffixPrompt; return this; }
         public Builder aspectRatio(String aspectRatio) { this.aspectRatio = aspectRatio; return this; }
+        public Builder inferencePromptTemplateId(Long inferencePromptTemplateId) { this.inferencePromptTemplateId = inferencePromptTemplateId; return this; }
         public ComicSetting build() { return new ComicSetting(this); }
     }
 }

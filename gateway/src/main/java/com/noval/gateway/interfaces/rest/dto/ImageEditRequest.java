@@ -2,6 +2,8 @@ package com.noval.gateway.interfaces.rest.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 
+import java.util.List;
+
 /**
  * OpenAI-compatible image edit request (image-to-image).
  */
@@ -19,6 +21,9 @@ public class ImageEditRequest {
 
     @Schema(description = "输入图片 (Base64 编码或 URL)", example = "https://example.com/image.png")
     private String image;
+
+    @Schema(description = "多张参考图 (Base64 编码或 URL 列表，与 image 二选一或同时使用)")
+    private List<String> images;
 
     @Schema(description = "遮罩图片 (Base64 编码或 URL，用于局部重绘)", example = "https://example.com/mask.png")
     private String mask;
@@ -57,6 +62,14 @@ public class ImageEditRequest {
 
     public void setImage(String image) {
         this.image = image;
+    }
+
+    public List<String> getImages() {
+        return images;
+    }
+
+    public void setImages(List<String> images) {
+        this.images = images;
     }
 
     public String getMask() {

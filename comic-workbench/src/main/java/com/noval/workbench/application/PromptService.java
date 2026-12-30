@@ -1,6 +1,7 @@
 package com.noval.workbench.application;
 
 import com.noval.workbench.domain.model.Prompt;
+import com.noval.workbench.domain.model.PromptCategory;
 import com.noval.workbench.domain.repository.PromptRepository;
 import org.springframework.stereotype.Service;
 
@@ -53,12 +54,19 @@ public class PromptService {
         promptRepository.deleteById(id);
     }
 
+    /**
+     * 获取所有提示词分类（按 sortOrder 排序）
+     */
+    public List<PromptCategory> listCategories() {
+        return PromptCategory.sorted();
+    }
+
     private void validateIfInferenceTemplate(Prompt prompt) {
         if (prompt == null) {
             return;
         }
         String category = prompt.getCategory() == null ? "" : prompt.getCategory().trim();
-        if (InferencePromptTemplateSupport.CATEGORY.equals(category)) {
+        if (PromptCategory.INFERENCE_TEMPLATE.getName().equals(category)) {
             InferencePromptTemplateSupport.parse(prompt.getContent());
         }
     }

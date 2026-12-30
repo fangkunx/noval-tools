@@ -13,9 +13,11 @@ import com.noval.workbench.domain.model.Novel;
 import com.noval.workbench.domain.model.Preset;
 import com.noval.workbench.domain.model.PresetItem;
 import com.noval.workbench.domain.model.PresetType;
+import com.noval.workbench.domain.model.Prompt;
 import com.noval.workbench.domain.repository.ComicSettingRepository;
 import com.noval.workbench.domain.repository.NovelRepository;
 import com.noval.workbench.domain.repository.PresetRepository;
+import com.noval.workbench.domain.repository.PromptRepository;
 import com.noval.workbench.infrastructure.storage.CloudImageStorage;
 import com.noval.workbench.infrastructure.storage.LocalImageStorage;
 import com.noval.workbench.interfaces.rest.dto.PresetImageRequest;
@@ -88,6 +90,7 @@ public class PresetService {
     private final ImageGenService imageGenService;
     private final LocalImageStorage localImageStorage;
     private final CloudImageStorage cloudImageStorage;
+    private final PromptRepository promptRepository;
 
     public PresetService(PresetRepository presetRepository,
                          NovelRepository novelRepository,
@@ -96,7 +99,8 @@ public class PresetService {
                          ChatService chatService,
                          ImageGenService imageGenService,
                          LocalImageStorage localImageStorage,
-                         CloudImageStorage cloudImageStorage) {
+                         CloudImageStorage cloudImageStorage,
+                         PromptRepository promptRepository) {
         this.presetRepository = presetRepository;
         this.novelRepository = novelRepository;
         this.comicSettingRepository = comicSettingRepository;
@@ -105,6 +109,7 @@ public class PresetService {
         this.imageGenService = imageGenService;
         this.localImageStorage = localImageStorage;
         this.cloudImageStorage = cloudImageStorage;
+        this.promptRepository = promptRepository;
     }
 
     public Optional<Preset> getByNovelId(Long novelId) {
@@ -168,6 +173,14 @@ public class PresetService {
      * 结合剧情梗概与小说正文生成适合 AI 生图的角色视觉描述。
      */
     public List<PresetItem> inferCharacters(Long novelId) {
+        return inferCharacters(novelId, null);
+    }
+
+    /**
+     * 智能推理小说角色（使用指定模板）：调用漫画设置中选择的文本模型，
+     * 结合剧情梗概与小说正文生成适合 AI 生图的角色视觉描述。
+     */
+    public List<PresetItem> inferCharacters(Long novelId, Long templateId) {
         Novel novel = novelRepository.findById(novelId)
                 .orElseThrow(() -> new NoSuchElementException("小说不存在: " + novelId));
         String content = novel.getContent();
@@ -178,10 +191,10 @@ public class PresetService {
         String modelId = requireTextModel(novelId);
 
         Optional<Preset> presetOpt = presetRepository.findByNovelId(novelId);
-        String template = presetOpt
+        String template = resolvePromptTemplate(templateId, presetOpt
                 .map(Preset::getCharacterPromptTemplate)
                 .filter(t -> t != null && !t.trim().isEmpty())
-                .orElse(DEFAULT_CHARACTER_PROMPT_TEMPLATE);
+                .orElse(DEFAULT_CHARACTER_PROMPT_TEMPLATE));
         String plotSummary = presetOpt.map(Preset::getPlotSummary).orElse("").trim();
         String userPrompt = renderCharacterPrompt(template, plotSummary, content.trim());
 
@@ -214,6 +227,13 @@ public class PresetService {
      * 智能推理小说主要场景：依据小说正文与剧情梗概生成带时段锚定的场景描述。
      */
     public List<PresetItem> inferScenes(Long novelId) {
+        return inferScenes(novelId, null);
+    }
+
+    /**
+     * 智能推理小说主要场景（使用指定模板）：依据小说正文与剧情梗概生成带时段锚定的场景描述。
+     */
+    public List<PresetItem> inferScenes(Long novelId, Long templateId) {
         Novel novel = novelRepository.findById(novelId)
                 .orElseThrow(() -> new NoSuchElementException("小说不存在: " + novelId));
         String content = novel.getContent();
@@ -224,10 +244,10 @@ public class PresetService {
         String modelId = requireTextModel(novelId);
 
         Optional<Preset> presetOpt = presetRepository.findByNovelId(novelId);
-        String template = presetOpt
+        String template = resolvePromptTemplate(templateId, presetOpt
                 .map(Preset::getScenePromptTemplate)
                 .filter(t -> t != null && !t.trim().isEmpty())
-                .orElse(DEFAULT_SCENE_PROMPT_TEMPLATE);
+                .orElse(DEFAULT_SCENE_PROMPT_TEMPLATE));
         String plotSummary = presetOpt.map(Preset::getPlotSummary).orElse("").trim();
         String userPrompt = renderScenePrompt(template, plotSummary, content.trim());
 
@@ -255,6 +275,13 @@ public class PresetService {
      * 智能推理小说主要道具：依据小说正文与剧情梗概生成道具视觉描述，无主要道具时返回空列表。
      */
     public List<PresetItem> inferProps(Long novelId) {
+        return inferProps(novelId, null);
+    }
+
+    /**
+     * 智能推理小说主要道具（使用指定模板）：依据小说正文与剧情梗概生成道具视觉描述，无主要道具时返回空列表。
+     */
+    public List<PresetItem> inferProps(Long novelId, Long templateId) {
         Novel novel = novelRepository.findById(novelId)
                 .orElseThrow(() -> new NoSuchElementException("小说不存在: " + novelId));
         String content = novel.getContent();
@@ -265,10 +292,10 @@ public class PresetService {
         String modelId = requireTextModel(novelId);
 
         Optional<Preset> presetOpt = presetRepository.findByNovelId(novelId);
-        String template = presetOpt
+        String template = resolvePromptTemplate(templateId, presetOpt
                 .map(Preset::getPropPromptTemplate)
                 .filter(t -> t != null && !t.trim().isEmpty())
-                .orElse(DEFAULT_PROP_PROMPT_TEMPLATE);
+                .orElse(DEFAULT_PROP_PROMPT_TEMPLATE));
         String plotSummary = presetOpt.map(Preset::getPlotSummary).orElse("").trim();
         String userPrompt = renderPropPrompt(template, plotSummary, content.trim());
 
@@ -802,5 +829,18 @@ public class PresetService {
         } catch (IOException e) {
             return "";
         }
+    }
+
+    /**
+     * 解析提示词模板：如果指定了 templateId，则从数据库加载；否则使用默认模板。
+     */
+    private String resolvePromptTemplate(Long templateId, String defaultTemplate) {
+        if (templateId == null) {
+            return defaultTemplate;
+        }
+        return promptRepository.findById(templateId)
+                .map(Prompt::getContent)
+                .filter(c -> c != null && !c.trim().isEmpty())
+                .orElse(defaultTemplate);
     }
 }

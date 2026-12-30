@@ -1,5 +1,7 @@
 package com.noval.workbench.application;
 
+import com.noval.workbench.domain.model.PromptCategory;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +19,7 @@ import java.util.regex.Pattern;
  */
 public final class InferencePromptTemplateSupport {
 
-    public static final String CATEGORY = "推理模板";
+    public static final String CATEGORY = PromptCategory.INFERENCE_TEMPLATE.getName();
     public static final String DEFAULT_TITLE = "竖版韩漫分镜统筹（默认）";
 
     private static final String DEFAULT_TEMPLATE_RESOURCE = "inference/default-inference-prompt.md";

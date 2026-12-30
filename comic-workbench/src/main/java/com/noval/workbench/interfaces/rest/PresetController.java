@@ -118,11 +118,13 @@ public class PresetController {
 
     /**
      * 智能生成预设（角色/场景/道具）
-     * POST /api/presets/smart?novelId=123&type=character
+     * POST /api/presets/smart?novelId=123&type=character&templateId=456
      * 返回: { "items": [{"name":"...","description":"...","type":"...","imageUrl":""}] }
      */
     @PostMapping("/smart")
-    public ResponseEntity<?> smartGenerate(@RequestParam Long novelId, @RequestParam String type) {
+    public ResponseEntity<?> smartGenerate(@RequestParam Long novelId, 
+                                           @RequestParam String type,
+                                           @RequestParam(required = false) Long templateId) {
         PresetType presetType = PresetType.fromString(type);
         if (presetType == null) {
             return ResponseEntity.badRequest().body(Collections.singletonMap("error", "非法类型: " + type));
@@ -140,11 +142,11 @@ public class PresetController {
         List<PresetItem> items;
         try {
             if (presetType == PresetType.CHARACTER) {
-                items = presetService.inferCharacters(novelId);
+                items = presetService.inferCharacters(novelId, templateId);
             } else if (presetType == PresetType.SCENE) {
-                items = presetService.inferScenes(novelId);
+                items = presetService.inferScenes(novelId, templateId);
             } else {
-                items = presetService.inferProps(novelId);
+                items = presetService.inferProps(novelId, templateId);
             }
         } catch (NoSuchElementException e) {
             return ResponseEntity.status(404)

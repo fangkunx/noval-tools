@@ -2,6 +2,8 @@ package com.noval.workbench.interfaces.rest;
 
 import com.noval.workbench.application.PromptService;
 import com.noval.workbench.domain.model.Prompt;
+import com.noval.workbench.domain.model.PromptCategory;
+import com.noval.workbench.interfaces.rest.dto.PromptCategoryResponse;
 import com.noval.workbench.interfaces.rest.dto.PromptRequest;
 import com.noval.workbench.interfaces.rest.dto.PromptResponse;
 import com.noval.workbench.interfaces.rest.dto.ErrorResponse;
@@ -25,6 +27,16 @@ public class PromptController {
     public List<PromptResponse> list(@RequestParam(required = false) String category) {
         return promptService.listByCategory(category).stream()
                 .map(PromptResponse::from)
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * 获取所有提示词分类列表（按 sortOrder 排序）
+     */
+    @GetMapping("/categories")
+    public List<PromptCategoryResponse> listCategories() {
+        return promptService.listCategories().stream()
+                .map(PromptCategoryResponse::from)
                 .collect(Collectors.toList());
     }
 

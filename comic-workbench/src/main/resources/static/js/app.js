@@ -17,6 +17,7 @@ let storyRenderToken = 0; // 防止并发请求时旧响应覆盖新页面
 let storyPollTimer = null; // 批量任务进行中轮询当前页
 let assetFilterNovelId = null; // 资产页小说过滤：null = 显示全部
 let promptCategoryFilter = '全部'; // 我的提示词分类筛选
+let promptEditor = null; // 提示词编辑器的 EasyMDE 实例
 
 // ========== API 调用 ==========
 async function api(path, options = {}) {
@@ -195,17 +196,123 @@ async function renderStyles() {
     </div>`;
 }
 
+// ========== 智能推理模板选择 ==========
+async function openSmartTemplateModal(type) {
+  await loadPromptCategories();
+  const categoryName = type === 'character' ? 'SMART_CHARACTER' 
+    : type === 'scene' ? 'SMART_SCENE' 
+    : 'SMART_PROP';
+  const typeName = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
+  
+  let templates = [];
+  try {
+    templates = await api(`/api/prompts?category=${encodeURIComponent(categoryName)}`);
+  } catch (e) {
+    templates = [];
+  }
+
+  if (templates.length === 0) {
+    notify(`暂无「${getCategoryLabel(categoryName)}」分类的提示词模板，请先在「我的提示词」中创建`);
+    return;
+  }
+
+  modalRoot.innerHTML = `
+    <div class="modal-back">
+      <div class="modal" style="width:min(480px,92vw)">
+        <h2>智能${typeName}推理</h2>
+        <div class="form-grid">
+          <div class="field full"><label>选择推理模板</label>
+            <select id="smart-template-select">
+              ${templates.map(t => `<option value="${t.id}">${escapeHtml(t.title || `模板 #${t.id}`)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <p style="color:#888;font-size:12px;margin:8px 0 0">选择提示词模板后点击「开始推理」，将使用该模板生成${typeName}设定。</p>
+        <div class="modal-foot">
+          <button class="btn" data-close>取消</button>
+          <button class="btn teal" data-action="execute-smart-inference" data-type="${type}">开始推理</button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function executeSmartInference(type, templateId) {
+  if (!currentNovelId) { notify('请先选择小说'); return; }
+  const typeName = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
+  
+  // 关闭弹窗
+  modalRoot.innerHTML = '';
+  notify(`正在智能推理${typeName}...`);
+
+  try {
+    // 推理前先保存当前剧情梗概与提示词模板
+    await api('/api/presets', {
+      method: 'POST',
+      body: JSON.stringify(collectPresetPayload())
+    });
+
+    const result = await api(`/api/presets/smart?novelId=${currentNovelId}&type=${type}&templateId=${templateId}`, { method: 'POST' });
+    const listId = type === 'character' ? 'preset-characters' : type === 'scene' ? 'preset-scenes' : 'preset-props';
+    const listEl = document.querySelector(`#${listId}`);
+    if (listEl && result.items) {
+      listEl.innerHTML = result.items.length > 0
+        ? result.items.map(item => renderPresetItem(item, type)).join('')
+        : `<div class="sp-empty">暂无${typeName}</div>`;
+      refreshAllPresetList();
+    }
+    notify(`已推理生成 ${result.items?.length || 0} 个${typeName}，请点击「保存预设」`);
+  } catch (err) {
+    const errorPrefix = type === 'character' ? '角色推理失败: '
+      : type === 'scene' ? '场景推理失败: ' : '道具推理失败: ';
+    notify(errorPrefix + err.message);
+  }
+}
+
+// ========== 提示词分类管理 ==========
+let promptCategoriesCache = null;
+
+async function loadPromptCategories() {
+  if (promptCategoriesCache) return promptCategoriesCache;
+  try {
+    promptCategoriesCache = await api('/api/prompts/categories');
+    return promptCategoriesCache;
+  } catch (e) {
+    return [];
+  }
+}
+
+function renderCategoryOptions(selectedName, includeAll = false) {
+  const categories = promptCategoriesCache || [];
+  let html = '';
+  if (includeAll) {
+    html += '<option value="全部" ' + (selectedName === '全部' ? 'selected' : '') + '>全部</option>';
+  }
+  categories.forEach(cat => {
+    const selected = selectedName === cat.name ? 'selected' : '';
+    html += `<option value="${escapeHtml(cat.name)}" ${selected}>${escapeHtml(cat.label)}</option>`;
+  });
+  return html;
+}
+
+function getCategoryLabel(categoryName) {
+  if (!categoryName) return '其他';
+  const cat = (promptCategoriesCache || []).find(c => c.name === categoryName);
+  return cat ? cat.label : categoryName;
+}
+
 // ========== 提示词 ==========
 async function renderPrompts() {
   let prompts = [];
   try { prompts = await api('/api/prompts'); } catch (e) {}
+  await loadPromptCategories();
 
-  const categoryList = ['全部', '推理模板', '角色设定', '场景描述', '情节发展', '对话生成', '画风描述', '前后缀', '爆款开头', '其他'];
-  prompts.forEach(p => {
-    const c = (p.category || '').trim();
-    if (c && !categoryList.includes(c)) categoryList.push(c);
+  // 使用 categoryLabel 进行筛选（兼容旧数据）
+  const categoryList = [{ name: '全部', label: '全部' }];
+  (promptCategoriesCache || []).forEach(cat => {
+    categoryList.push({ name: cat.name, label: cat.label });
   });
-  if (!categoryList.includes(promptCategoryFilter)) promptCategoryFilter = '全部';
+
+  if (!categoryList.some(c => c.name === promptCategoryFilter)) promptCategoryFilter = '全部';
   const filteredPrompts = promptCategoryFilter === '全部'
     ? prompts
     : prompts.filter(p => (p.category || '').trim() === promptCategoryFilter);
@@ -216,19 +323,20 @@ async function renderPrompts() {
         `<button class="btn gold" data-action="select">选择</button>
          <input class="search" placeholder="⌕ 搜索提示词标题、内容或分类..." />`)}
       <div class="chips">
-        ${categoryList.map(c => `<button class="chip ${c === promptCategoryFilter ? 'active' : ''}" data-action="filter-prompt-category" data-category="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}
+        ${categoryList.map(c => `<button class="chip ${c.name === promptCategoryFilter ? 'active' : ''}" data-action="filter-prompt-category" data-category="${escapeHtml(c.name)}">${escapeHtml(c.label)}</button>`).join('')}
       </div>
       <div class="grid">
         ${addCard('添加提示词')}
         ${filteredPrompts.map(p => {
           const content = p.content || '';
           const preview = content.length > 220 ? content.slice(0, 220) + '…' : content;
+          const categoryLabel = p.categoryLabel || getCategoryLabel(p.category);
           return `
           <div class="card" data-prompt-id="${p.id}">
             <p># ${escapeHtml(p.title || '未命名')}</p>
             <p class="prompt-card-preview" style="margin-top:14px">${escapeHtml(preview || '暂无内容')}</p>
             <div class="tags">
-              <span class="tag teal">${escapeHtml(p.category || '其他')}</span>
+              <span class="tag teal">${escapeHtml(categoryLabel)}</span>
               <span class="prompt-card-actions">
                 <button class="btn-sm" data-action="edit-prompt" data-prompt-id="${p.id}">编辑</button>
                 <button class="btn-sm danger" data-action="delete-prompt" data-prompt-id="${p.id}">删除</button>
@@ -243,6 +351,7 @@ async function renderPrompts() {
 }
 
 async function openPromptEditModal(promptId) {
+  await loadPromptCategories();
   let prompt;
   try {
     prompt = await api(`/api/prompts/${promptId}`);
@@ -257,27 +366,49 @@ async function openPromptEditModal(promptId) {
         <div class="form-grid">
           <input type="hidden" id="prompt-id" value="${prompt.id}" />
           <div class="field full"><label>标题</label><input id="prompt-title" value="${escapeHtml(prompt.title || '')}" placeholder="请输入标题" /></div>
-          <div class="field"><label>分类</label><input id="prompt-category" list="prompt-category-options" value="${escapeHtml(prompt.category || '')}" placeholder="如：推理模板" /></div>
-          <div class="field full"><label>内容</label><textarea id="prompt-content" class="prompt-edit-content" placeholder="请输入内容">${escapeHtml(prompt.content || '')}</textarea></div>
+          <div class="field"><label>分类</label><select id="prompt-category">
+            ${renderCategoryOptions(prompt.category || '')}
+          </select></div>
+          <div class="field full">
+            <label>内容 <small style="color:#888">（支持 Markdown 语法，点击右上角图标切换预览）</small></label>
+            <textarea id="prompt-content" class="prompt-edit-content" placeholder="请输入内容">${escapeHtml(prompt.content || '')}</textarea>
+          </div>
           <div class="field full"><small class="prompt-template-hint">分类为「推理模板」时，内容必须同时包含 ## system 和 ## user 两段。</small></div>
         </div>
-        <datalist id="prompt-category-options">
-          <option value="推理模板"></option>
-          <option value="角色设定"></option>
-          <option value="场景描述"></option>
-          <option value="情节发展"></option>
-          <option value="对话生成"></option>
-          <option value="画风描述"></option>
-          <option value="前后缀"></option>
-          <option value="爆款开头"></option>
-          <option value="其他"></option>
-        </datalist>
         <div class="modal-foot">
           <button class="btn" data-close>取消</button>
           <button class="btn teal" data-save>保存</button>
         </div>
       </div>
     </div>`;
+  
+  // 初始化 EasyMDE 编辑器
+  if (typeof EasyMDE !== 'undefined') {
+    setTimeout(() => {
+      const textarea = document.getElementById('prompt-content');
+      if (textarea) {
+        promptEditor = new EasyMDE({
+          element: textarea,
+          spellChecker: false,
+          status: false,
+          autoDownloadFontAwesome: false,
+          toolbar: [
+            'bold', 'italic', 'heading', '|',
+            'code', 'quote', 'unordered-list', 'ordered-list', '|',
+            'link', 'image', '|',
+            'preview', 'side-by-side', 'fullscreen', '|',
+            'guide'
+          ],
+          placeholder: '请输入内容（支持 Markdown 语法）',
+          renderingConfig: {
+            singleLineBreaks: false,
+            codeSyntaxHighlight: false
+          },
+          minHeight: '300px'
+        });
+      }
+    }, 100);
+  }
 }
 
 // ========== 账号池 ==========
@@ -1252,24 +1383,49 @@ document.addEventListener('click', async (e) => {
             <div class="field"><label>VIP</label><select id="novel-vip"><option value="false">否</option><option value="true">是</option></select></div>
           </div>`);
       } else if (currentView === 'prompts') {
+        await loadPromptCategories();
+        // 如果当前筛选了某个分类（非"全部"），则预选该分类
+        const defaultCategory = promptCategoryFilter !== '全部' ? promptCategoryFilter : '';
         openModal('添加提示词', `
           <div class="form-grid">
             <div class="field full"><label>标题</label><input id="prompt-title" placeholder="请输入标题" /></div>
-            <div class="field"><label>分类</label><input id="prompt-category" list="prompt-category-options" placeholder="如：推理模板" /></div>
-            <div class="field full"><label>内容</label><textarea id="prompt-content" class="prompt-edit-content" placeholder="请输入内容"></textarea></div>
+            <div class="field"><label>分类</label><select id="prompt-category">
+              ${renderCategoryOptions(defaultCategory)}
+            </select></div>
+            <div class="field full">
+              <label>内容 <small style="color:#888">（支持 Markdown 语法，点击右上角图标切换预览）</small></label>
+              <textarea id="prompt-content" class="prompt-edit-content" placeholder="请输入内容"></textarea>
+            </div>
             <div class="field full"><small class="prompt-template-hint">分类为「推理模板」时，内容必须同时包含 ## system 和 ## user 两段。</small></div>
-          </div>
-          <datalist id="prompt-category-options">
-            <option value="推理模板"></option>
-            <option value="角色设定"></option>
-            <option value="场景描述"></option>
-            <option value="情节发展"></option>
-            <option value="对话生成"></option>
-            <option value="画风描述"></option>
-            <option value="前后缀"></option>
-            <option value="爆款开头"></option>
-            <option value="其他"></option>
-          </datalist>`);
+          </div>`);
+        
+        // 初始化 EasyMDE 编辑器
+        if (typeof EasyMDE !== 'undefined') {
+          setTimeout(() => {
+            const textarea = document.getElementById('prompt-content');
+            if (textarea && !promptEditor) {
+              promptEditor = new EasyMDE({
+                element: textarea,
+                spellChecker: false,
+                status: false,
+                autoDownloadFontAwesome: false,
+                toolbar: [
+                  'bold', 'italic', 'heading', '|',
+                  'code', 'quote', 'unordered-list', 'ordered-list', '|',
+                  'link', 'image', '|',
+                  'preview', 'side-by-side', 'fullscreen', '|',
+                  'guide'
+                ],
+                placeholder: '请输入内容（支持 Markdown 语法）',
+                renderingConfig: {
+                  singleLineBreaks: false,
+                  codeSyntaxHighlight: false
+                },
+                minHeight: '300px'
+              });
+            }
+          }, 100);
+        }
       } else if (currentView === 'styles') {
         openModal('新增画风', `
           <div class="form-grid">
@@ -1654,34 +1810,16 @@ document.addEventListener('click', async (e) => {
     case 'smart-prop': {
       const type = action.replace('smart-', '');
       if (!currentNovelId) { notify('请先选择小说'); return; }
-      const originalLabel = target.textContent;
-      target.disabled = true;
-      target.textContent = '推理中...';
-      try {
-        // 推理前先保存当前剧情梗概与提示词模板
-        await api('/api/presets', {
-          method: 'POST',
-          body: JSON.stringify(collectPresetPayload())
-        });
-        const typeName = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
-        notify(`正在智能推理${typeName}...`);
-        const result = await api(`/api/presets/smart?novelId=${currentNovelId}&type=${type}`, { method: 'POST' });
-        const listId = type === 'character' ? 'preset-characters' : type === 'scene' ? 'preset-scenes' : 'preset-props';
-        const listEl = document.querySelector(`#${listId}`);
-        if (listEl && result.items) {
-          listEl.innerHTML = result.items.length > 0
-            ? result.items.map(item => renderPresetItem(item, type)).join('')
-            : `<div class="sp-empty">暂无${typeName}</div>`;
-          refreshAllPresetList();
-        }
-        notify(`已推理生成 ${result.items?.length || 0} 个${typeName}，请点击「保存预设」`);
-      } catch (err) {
-        const errorPrefix = type === 'character' ? '角色推理失败: '
-          : type === 'scene' ? '场景推理失败: ' : '道具推理失败: ';
-        notify(errorPrefix + err.message);
-      } finally {
-        target.disabled = false;
-        target.textContent = originalLabel;
+      // 弹出模板选择弹窗
+      await openSmartTemplateModal(type);
+      break;
+    }
+
+    case 'execute-smart-inference': {
+      const type = target.dataset.type;
+      const templateId = document.querySelector('#smart-template-select')?.value;
+      if (type && templateId) {
+        await executeSmartInference(type, parseInt(templateId));
       }
       break;
     }
@@ -2041,6 +2179,11 @@ document.addEventListener('click', async (e) => {
 
   // 关闭弹窗
   if (target.matches('[data-close]')) {
+    // 销毁 EasyMDE 实例
+    if (promptEditor) {
+      promptEditor.toTextArea();
+      promptEditor = null;
+    }
     modalRoot.innerHTML = '';
   }
 
@@ -2075,7 +2218,8 @@ async function handleSave() {
     if (document.querySelector('#prompt-title')) {
       const title = document.querySelector('#prompt-title').value;
       const category = document.querySelector('#prompt-category')?.value || '其他';
-      const content = document.querySelector('#prompt-content')?.value || '';
+      // 从 EasyMDE 实例获取内容，如果实例不存在则从 textarea 获取
+      const content = promptEditor ? promptEditor.value() : (document.querySelector('#prompt-content')?.value || '');
       const promptId = document.querySelector('#prompt-id')?.value || '';
 
       if (!title) {
@@ -2090,6 +2234,11 @@ async function handleSave() {
         } else {
           await api('/api/prompts', { method: 'POST', body: JSON.stringify(payload) });
           notify('提示词已创建');
+        }
+        // 销毁 EasyMDE 实例
+        if (promptEditor) {
+          promptEditor.toTextArea();
+          promptEditor = null;
         }
         modalRoot.innerHTML = '';
         renderPrompts();
@@ -3320,6 +3469,7 @@ async function uploadPresetImagesToCloud(button) {
 // ========== 漫画设置弹窗 ==========
 async function openComicSettings() {
   if (!currentNovelId) { notify('请先选择小说'); return; }
+  await loadPromptCategories();
   let setting = {};
   try { setting = await api(`/api/comic-settings?novelId=${currentNovelId}`); } catch (e) {}
 
@@ -3340,19 +3490,19 @@ async function openComicSettings() {
           <div class="field full"><label>默认推理模板</label>
             <select id="comic-prompt-template">
               <option value="">-- 使用默认模板 --</option>
-              ${prompts.filter(p => (p.category || '').trim() === '推理模板').map(p => `<option value="${p.id}" ${String(setting.inferencePromptTemplateId ?? '') === String(p.id) ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
+              ${prompts.filter(p => (p.category || '').trim() === 'INFERENCE_TEMPLATE').map(p => `<option value="${p.id}" ${String(setting.inferencePromptTemplateId ?? '') === String(p.id) ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>文本推理模型</label>
             <select id="comic-text-model">
               <option value="">-- 选择文本模型 --</option>
-              ${textModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.textModelId === m.id ? 'selected' : ''}>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}</option>`).join('')}
+              ${textModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.textModelId === m.id ? 'selected' : ''} title="${escapeHtml(m.id)}">${escapeHtml(m.name || m.id)}${modelSupportsReference(m) ? '（支持垫图）' : ''}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>图片推理模型</label>
             <select id="comic-image-model">
               <option value="">-- 选择图片模型 --</option>
-              ${imageModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.imageModelId === m.id ? 'selected' : ''}>${escapeHtml(m.name ? `${m.name} · ${m.id}` : m.id)}${modelSupportsReference(m) ? '（支持垫图）' : '（不支持垫图）'}</option>`).join('')}
+              ${imageModels.map(m => `<option value="${escapeHtml(m.id)}" ${setting.imageModelId === m.id ? 'selected' : ''} title="${escapeHtml(m.id)}">${escapeHtml(m.name || m.id)}${modelSupportsReference(m) ? '（支持垫图）' : '（不支持垫图）'}</option>`).join('')}
             </select>
           </div>
           <div class="field"><label>默认画风</label>
@@ -3363,21 +3513,21 @@ async function openComicSettings() {
           </div>
           <div class="field"><label>宽高比</label>
             <select id="comic-aspect-ratio">
-              <option value="9:16" ${setting.aspectRatio === '9:16' ? 'selected' : ''}>9:16</option>
-              <option value="4:3" ${setting.aspectRatio === '4:3' ? 'selected' : ''}>4:3</option>
-              <option value="1:1" ${setting.aspectRatio === '1:1' ? 'selected' : ''}>1:1</option>
+              <option value="9:16" ${setting.aspectRatio === '9:16' ? 'selected' : ''}>9:16（竖屏）</option>
+              <option value="4:3" ${setting.aspectRatio === '4:3' ? 'selected' : ''}>4:3（横屏）</option>
+              <option value="1:1" ${setting.aspectRatio === '1:1' ? 'selected' : ''}>1:1（方形）</option>
             </select>
           </div>
           <div class="field full"><label>前缀提示词</label>
             <select id="comic-prefix">
               <option value="">-- 无前缀 --</option>
-              ${prompts.filter(p => p.category === '前后缀').map(p => `<option value="${p.id}" ${setting.prefixPrompt == p.id ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
+              ${prompts.filter(p => p.category === 'PREFIX_SUFFIX').map(p => `<option value="${p.id}" ${setting.prefixPrompt == p.id ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
             </select>
           </div>
           <div class="field full"><label>后缀提示词</label>
             <select id="comic-suffix">
               <option value="">-- 无后缀 --</option>
-              ${prompts.filter(p => p.category === '前后缀').map(p => `<option value="${p.id}" ${setting.suffixPrompt == p.id ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
+              ${prompts.filter(p => p.category === 'PREFIX_SUFFIX').map(p => `<option value="${p.id}" ${setting.suffixPrompt == p.id ? 'selected' : ''}>${escapeHtml(p.title || '')}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -3394,7 +3544,7 @@ async function loadInferTemplateOptions() {
   let templates = [];
   let setting = {};
   try {
-    templates = await api(`/api/prompts?category=${encodeURIComponent('推理模板')}`);
+    templates = await api(`/api/prompts?category=${encodeURIComponent('INFERENCE_TEMPLATE')}`);
   } catch (e) {
     templates = [];
   }

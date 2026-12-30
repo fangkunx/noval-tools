@@ -6,7 +6,7 @@ package com.noval.workbench.domain.model;
 public class Prompt {
     private final Long id;
     private final String title;
-    private final String category;
+    private final String category; // 存储 PromptCategory 的 name
     private final String content;
 
     private Prompt(Builder builder) {
@@ -20,6 +20,14 @@ public class Prompt {
     public String getTitle() { return title; }
     public String getCategory() { return category; }
     public String getContent() { return content; }
+
+    /**
+     * 获取分类的中文标签
+     */
+    public String getCategoryLabel() {
+        PromptCategory cat = PromptCategory.fromName(category);
+        return cat.getLabel();
+    }
 
     public static Builder builder() { return new Builder(); }
 

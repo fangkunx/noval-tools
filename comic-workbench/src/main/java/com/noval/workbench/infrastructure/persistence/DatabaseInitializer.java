@@ -128,6 +128,9 @@ public class DatabaseInitializer {
             addColumnIfNotExists(conn, "preset", "prop_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "comic_setting", "inference_prompt_template_id", "INTEGER");
 
+            // 迁移提示词分类：从中文标签转换为枚举 name
+            migratePromptCategories(conn);
+
             // 启动恢复：上次运行残留的进行中任务统一标记为失败，允许重新提交
             try (PreparedStatement ps = conn.prepareStatement(
                     "UPDATE shot SET state = ?, error_message = ? WHERE state IN (?, ?)")) {
@@ -180,6 +183,65 @@ public class DatabaseInitializer {
             } catch (Exception e) {
                 // 忽略无法删除的文件
             }
+        }
+    }
+
+    /**
+     * 迁移提示词分类：从中文标签转换为枚举 name
+     */
+    private void migratePromptCategories(Connection conn) {
+        // 中文标签到枚举 name 的映射
+        String[][] mappings = {
+                {"推理模板", "INFERENCE_TEMPLATE"},
+                {"智能角色", "SMART_CHARACTER"},
+                {"智能场景", "SMART_SCENE"},
+                {"智能道具", "SMART_PROP"},
+                {"角色设定", "CHARACTER_SETTING"},
+                {"场景描述", "SCENE_DESCRIPTION"},
+                {"情节发展", "PLOT_DEVELOPMENT"},
+                {"对话生成", "DIALOGUE_GENERATION"},
+                {"画风描述", "ART_STYLE_DESCRIPTION"},
+                {"前后缀", "PREFIX_SUFFIX"},
+                {"爆款开头", "POPULAR_OPENING"},
+                {"其他", "OTHER"}
+        };
+
+        int totalMigrated = 0;
+        for (String[] mapping : mappings) {
+            String label = mapping[0];
+            String name = mapping[1];
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE prompt SET category = ? WHERE category = ?")) {
+                ps.setString(1, name);
+                ps.setString(2, label);
+                int count = ps.executeUpdate();
+                if (count > 0) {
+                    log.info("已迁移 {} 条提示词分类: {} -> {}", count, label, name);
+                    totalMigrated += count;
+                }
+            } catch (SQLException e) {
+                log.warn("迁移提示词分类 {} -> {} 失败: {}", label, name, e.getMessage());
+            }
+        }
+
+        // 将未匹配的分类转换为 OTHER
+        try (PreparedStatement ps = conn.prepareStatement(
+                "UPDATE prompt SET category = ? WHERE category NOT IN (" +
+                        "'INFERENCE_TEMPLATE','SMART_CHARACTER','SMART_SCENE','SMART_PROP'," +
+                        "'CHARACTER_SETTING','SCENE_DESCRIPTION','PLOT_DEVELOPMENT','DIALOGUE_GENERATION'," +
+                        "'ART_STYLE_DESCRIPTION','PREFIX_SUFFIX','POPULAR_OPENING','OTHER')")) {
+            ps.setString(1, "OTHER");
+            int count = ps.executeUpdate();
+            if (count > 0) {
+                log.info("已迁移 {} 条未分类提示词 -> OTHER", count);
+                totalMigrated += count;
+            }
+        } catch (SQLException e) {
+            log.warn("迁移未分类提示词失败: {}", e.getMessage());
+        }
+
+        if (totalMigrated > 0) {
+            log.info("提示词分类迁移完成，共迁移 {} 条", totalMigrated);
         }
     }
 }

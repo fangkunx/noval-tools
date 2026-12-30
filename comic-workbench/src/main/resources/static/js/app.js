@@ -297,6 +297,53 @@ function shotStateLabel(state) {
   return labels[state] || state || '';
 }
 
+function getStoryPresetItems(preset) {
+  const items = [];
+  const groups = [
+    ['CHARACTER', 'characters', 'character'],
+    ['SCENE', 'scenes', 'scene'],
+    ['PROP', 'props', 'prop']
+  ];
+  groups.forEach(([type, key, cls]) => {
+    (preset?.[key] || []).forEach(it => {
+      const name = (it?.name || '').trim();
+      if (!name) return;
+      items.push({
+        type,
+        cls,
+        name,
+        imageUrl: (it.imageUrl || '').trim(),
+        description: (it.description || '').trim()
+      });
+    });
+  });
+  return items;
+}
+
+function renderShotPresetCell(shot, presetItems) {
+  if (!presetItems.length) {
+    return '<span class="muted">暂无预设</span>';
+  }
+  const highlighted = new Set(
+    (shot.presetHighlights || [])
+      .filter(h => h && h.type && h.name)
+      .map(h => `${h.type}:${String(h.name).trim()}`)
+  );
+  return `<div class="cell-tags preset-badges">
+    ${presetItems.map(it => {
+      const active = highlighted.has(`${it.type}:${it.name}`);
+      const imageAttr = it.imageUrl ? ` data-image-url="${escapeHtml(it.imageUrl)}"` : '';
+      const title = [it.description, it.imageUrl ? '悬停预览' : ''].filter(Boolean).join(' · ');
+      return `<span class="preset-badge preset-badge--${it.cls}${active ? ' highlighted' : ''}"
+        data-action="toggle-preset-highlight"
+        data-shot-id="${shot.id}"
+        data-type="${it.type}"
+        data-name="${escapeHtml(it.name)}"${imageAttr}
+        title="${escapeHtml(title)}">${escapeHtml(it.name)}</span>`;
+    }).join('')}
+  </div>`;
+}
+
 async function renderStory() {
   if (!currentNovelId) {
     stopStoryPolling();
@@ -323,6 +370,10 @@ async function renderStory() {
   let novel = null;
   try { novel = await api(`/api/novels/${novelId}`); } catch (e) {}
   if (token !== storyRenderToken) return;
+  let preset = null;
+  try { preset = await api(`/api/presets?novelId=${novelId}`); } catch (e) {}
+  if (token !== storyRenderToken) return;
+  const presetItems = getStoryPresetItems(preset);
 
   const totalPages = storyPageSize > 0 ? Math.ceil(total / storyPageSize) : 1;
 
@@ -352,13 +403,15 @@ async function renderStory() {
               <tr data-shot-id="${s.id}">
                 <td class="col-seq"><span class="seq-num">${s.sequence}</span></td>
                 <td class="col-content"><textarea class="cell-edit" data-shot-id="${s.id}" data-field="originalText" title="失焦自动保存">${escapeHtml(s.originalText || '')}</textarea></td>
-                <td class="col-preset">
-                  <div class="cell-tags">
-                    ${(s.tags || []).map(t => `<span class="tag teal">${escapeHtml(t)}</span>`).join('')}
-                    ${(s.tags || []).length === 0 ? '<span class="muted">待推理</span>' : ''}
+                <td class="col-preset">${renderShotPresetCell(s, presetItems)}</td>
+                <td class="col-prompt">
+                  <div class="prompt-cell-wrap">
+                    <textarea class="cell-edit prompt-cell-edit" data-shot-id="${s.id}" data-field="promptText" title="失焦自动保存">${escapeHtml(s.promptText || '')}</textarea>
+                    <button class="prompt-zoom-btn" type="button" data-action="open-prompt-modal" data-shot-id="${s.id}" title="放大查看/编辑完整提示词" aria-label="放大查看完整提示词">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"></circle><path d="M15.5 15.5L21 21"></path></svg>
+                    </button>
                   </div>
                 </td>
-                <td class="col-prompt"><textarea class="cell-edit" data-shot-id="${s.id}" data-field="promptText" title="失焦自动保存">${escapeHtml(s.promptText || '')}</textarea></td>
                 <td class="col-main">
                   <div class="main-image-cell">
                     ${s.mainImageUrl
@@ -585,15 +638,19 @@ function hidePresetHoverPreview() {
 }
 
 document.addEventListener('mouseover', (e) => {
-  const main = e.target.closest?.('#preset-panel-body .preset-card-main');
+  const main = e.target.closest?.('#preset-panel-body .preset-card-main, .preset-badge[data-image-url]');
   if (!main) return;
+  if (main.classList.contains('preset-badge')) {
+    showPresetHoverPreview(main, main);
+    return;
+  }
   const card = main.closest('.preset-card');
   if (!card) return;
   showPresetHoverPreview(card, main);
 });
 
 document.addEventListener('mouseout', (e) => {
-  const main = e.target.closest?.('#preset-panel-body .preset-card-main');
+  const main = e.target.closest?.('#preset-panel-body .preset-card-main, .preset-badge[data-image-url]');
   if (!main) return;
   const to = e.relatedTarget;
   if (to && main.contains(to)) return;
@@ -605,7 +662,39 @@ document.addEventListener('scroll', hidePresetHoverPreview, true);
 
 // 分镜表格内编辑：失焦自动保存
 let saveTimer = null;
-document.addEventListener('focusout', async (e) => {
+let pendingCellSave = null;
+
+async function persistCellEdit(shotId, field, value) {
+  const target = document.querySelector(`.cell-edit[data-shot-id="${shotId}"][data-field="${field}"]`);
+  try {
+    // 后端 PUT 为局部合并更新，只提交修改字段即可
+    await api(`/api/shots/${shotId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ [field]: value })
+    });
+    if (target) {
+      target.style.borderColor = 'var(--teal)';
+      setTimeout(() => { if (target.isConnected) target.style.borderColor = ''; }, 800);
+    }
+  } catch (err) {
+    if (target) {
+      target.style.borderColor = '#e74c3c';
+      setTimeout(() => { if (target.isConnected) target.style.borderColor = ''; }, 1500);
+    }
+    notify('保存失败: ' + err.message);
+  }
+}
+
+async function flushPendingCellSave() {
+  if (!pendingCellSave) return;
+  clearTimeout(saveTimer);
+  const job = pendingCellSave;
+  pendingCellSave = null;
+  saveTimer = null;
+  await persistCellEdit(job.shotId, job.field, job.value);
+}
+
+document.addEventListener('focusout', (e) => {
   const target = e.target;
   if (target.matches('.cell-edit')) {
     const shotId = target.dataset.shotId;
@@ -614,32 +703,13 @@ document.addEventListener('focusout', async (e) => {
     if (!shotId || !field) return;
     // 防抖：300ms 后保存
     clearTimeout(saveTimer);
+    pendingCellSave = { shotId, field, value };
     saveTimer = setTimeout(async () => {
-      try {
-        // 先取完整分镜，再合并本次修改的字段后整体提交（PUT 为全量语义）
-        const shot = await api(`/api/shots/${shotId}`);
-        await api(`/api/shots/${shotId}`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            novelId: shot.novelId,
-            sequence: shot.sequence,
-            originalText: shot.originalText,
-            sceneDescription: shot.sceneDescription,
-            promptText: shot.promptText,
-            mainImageUrl: shot.mainImageUrl,
-            altImageUrls: shot.altImageUrls,
-            tags: shot.tags,
-            state: shot.state,
-            [field]: value
-          })
-        });
-        target.style.borderColor = 'var(--teal)';
-        setTimeout(() => { target.style.borderColor = ''; }, 800);
-      } catch (err) {
-        target.style.borderColor = '#e74c3c';
-        setTimeout(() => { target.style.borderColor = ''; }, 1500);
-        notify('保存失败: ' + err.message);
-      }
+      const job = pendingCellSave;
+      pendingCellSave = null;
+      saveTimer = null;
+      if (!job) return;
+      await persistCellEdit(job.shotId, job.field, job.value);
     }, 300);
   }
 });
@@ -896,10 +966,37 @@ document.addEventListener('click', async (e) => {
       if (!shotId) break;
       try {
         const res = await api(`/api/shots/${shotId}/generate`, { method: 'POST' });
-        notify(res && res.submittedCount > 0 ? '已提交生图任务' : '该分镜当前不可生图');
+        const warnings = (res && res.warnings) || [];
+        if (res && res.submittedCount > 0) {
+          notify(warnings.length ? `已提交生图任务；${warnings.join('；')}` : '已提交生图任务');
+        } else {
+          notify('该分镜当前不可生图');
+        }
         renderStory();
       } catch (e) {
         notify('提交失败: ' + (e.message || '未知错误'));
+      }
+      break;
+    }
+
+    case 'toggle-preset-highlight': {
+      const shotId = target.dataset.shotId;
+      const type = target.dataset.type;
+      const name = target.dataset.name;
+      if (!shotId || !type || !name) break;
+      try {
+        const shot = await api(`/api/shots/${shotId}`);
+        const highlights = Array.isArray(shot.presetHighlights) ? shot.presetHighlights.slice() : [];
+        const key = `${type}:${String(name).trim()}`;
+        const idx = highlights.findIndex(h => h && `${h.type}:${String(h.name || '').trim()}` === key);
+        if (idx >= 0) highlights.splice(idx, 1); else highlights.push({ type, name });
+        await api(`/api/shots/${shotId}/preset-highlights`, {
+          method: 'PUT',
+          body: JSON.stringify({ highlights })
+        });
+        await renderStory();
+      } catch (e) {
+        notify('更新高亮失败: ' + e.message);
       }
       break;
     }
@@ -988,8 +1085,9 @@ document.addEventListener('click', async (e) => {
         const endpoint = type === 'infer' ? '/api/shots/batch-infer' : '/api/shots/batch-generate';
         const res = await api(`${endpoint}?${params}`, { method: 'POST' });
         const count = res && typeof res.submittedCount === 'number' ? res.submittedCount : 0;
+        const warnings = (res && res.warnings) || [];
         if (count > 0) {
-          notify(`已提交 ${count} 条`);
+          notify(warnings.length ? `已提交 ${count} 条；${warnings.join('；')}` : `已提交 ${count} 条`);
         } else {
           notify('当前没有可处理的分镜');
         }
@@ -1383,6 +1481,20 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    case 'open-prompt-modal': {
+      const shotId = target.dataset.shotId;
+      if (shotId) openPromptModal(shotId);
+      break;
+    }
+
+    case 'close-prompt-modal':
+      await closePromptModal();
+      break;
+
+    case 'copy-prompt-modal':
+      await copyFullPrompt();
+      break;
+
     case 'edit-shot': {
       const shotId = target.dataset.shotId;
       if (shotId) openEditShot(parseInt(shotId));
@@ -1569,6 +1681,129 @@ async function handleSave() {
     notify('保存失败: ' + e.message);
   }
 }
+
+// ========== 完整提示词弹窗 ==========
+let fullPromptShot = null;
+
+function updateFullPromptCount() {
+  const editor = document.querySelector('#full-prompt-editor');
+  const countEl = document.querySelector('#full-prompt-count');
+  if (editor && countEl) {
+    countEl.textContent = `${editor.value.length} 字`;
+  }
+}
+
+async function openPromptModal(shotId) {
+  const cell = document.querySelector(`.cell-edit[data-shot-id="${shotId}"][data-field="promptText"]`);
+  const cellValue = cell ? cell.value : null;
+  // 先把表格里尚未落盘的失焦编辑立即保存，避免与弹窗读取/保存产生竞态
+  await flushPendingCellSave();
+  try {
+    const shot = await api(`/api/shots/${shotId}`);
+    const promptText = cellValue !== null ? cellValue : (shot.promptText || '');
+    fullPromptShot = shot;
+    modalRoot.innerHTML = `
+      <div class="modal-back full-prompt-back">
+        <div class="modal full-prompt-modal">
+          <div class="full-prompt-header">
+            <h3>完整提示词 <small>第 ${shot.sequence} 镜</small></h3>
+            <div class="full-prompt-tools">
+              <span class="full-prompt-count" id="full-prompt-count"></span>
+              <button class="btn-sm" type="button" data-action="copy-prompt-modal">复制</button>
+              <button class="side-panel-close" type="button" data-action="close-prompt-modal" title="关闭并更新">✕</button>
+            </div>
+          </div>
+          <div class="full-prompt-body">
+            <textarea id="full-prompt-editor" class="full-prompt-editor" spellcheck="false" placeholder="请输入图片描述词…">${escapeHtml(promptText)}</textarea>
+          </div>
+          <div class="full-prompt-footer">
+            <span class="full-prompt-hint">可直接编辑；关闭弹窗后自动更新列表并保存</span>
+            <div class="full-prompt-actions">
+              <button class="btn-sm" type="button" data-action="copy-prompt-modal">复制</button>
+              <button class="btn teal" type="button" data-action="close-prompt-modal">关闭并更新</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+    const editor = document.querySelector('#full-prompt-editor');
+    if (editor) {
+      editor.addEventListener('input', updateFullPromptCount);
+      updateFullPromptCount();
+      editor.focus();
+      const end = editor.value.length;
+      editor.setSelectionRange(end, end);
+    }
+  } catch (e) {
+    notify('加载分镜失败: ' + e.message);
+  }
+}
+
+async function closePromptModal() {
+  const modal = document.querySelector('.full-prompt-modal');
+  if (!modal) return;
+  const editor = modal.querySelector('#full-prompt-editor');
+  const shot = fullPromptShot;
+  const value = editor ? editor.value : '';
+  const shotId = shot ? shot.id : null;
+  const originalPrompt = shot ? (shot.promptText || '') : '';
+  fullPromptShot = null;
+  modalRoot.innerHTML = '';
+
+  if (!shotId) return;
+  // 关闭时立即把弹窗内的最新内容同步回分镜列表
+  const cell = document.querySelector(`.cell-edit[data-shot-id="${shotId}"][data-field="promptText"]`);
+  if (cell) cell.value = value;
+
+  if (!shot) return;
+  try {
+    // 后端 PUT 为局部合并更新，只提交 promptText 即可
+    await api(`/api/shots/${shotId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ promptText: value })
+    });
+    if (value !== originalPrompt) {
+      notify('提示词已更新');
+      if (cell) {
+        cell.style.borderColor = 'var(--teal)';
+        setTimeout(() => { if (cell.isConnected) cell.style.borderColor = ''; }, 800);
+      }
+    }
+  } catch (e) {
+    notify('提示词保存失败: ' + e.message);
+  }
+}
+
+async function copyFullPrompt() {
+  const editor = document.querySelector('#full-prompt-editor');
+  if (!editor) return;
+  const text = editor.value || '';
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      editor.focus();
+      editor.select();
+      document.execCommand('copy');
+      const end = editor.value.length;
+      editor.setSelectionRange(end, end);
+    }
+    notify('提示词已复制');
+  } catch (e) {
+    notify('复制失败: ' + e.message);
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.querySelector('.full-prompt-modal')) {
+    closePromptModal();
+  }
+});
+
+document.addEventListener('click', (e) => {
+  if (e.target && e.target.classList && e.target.classList.contains('full-prompt-back')) {
+    closePromptModal();
+  }
+});
 
 // ========== 编辑分镜弹窗 ==========
 async function openEditShot(shotId) {
@@ -2423,6 +2658,7 @@ async function uploadPresetImagesToCloud(button) {
       });
     });
     notify(count > 0 ? `一键链接完成：${count} 项当前主图已转为云盘链接` : '没有可上传的当前主图');
+    if (currentView === 'story' && currentNovelId) renderStory();
   } catch (e) {
     notify('一键链接失败: ' + e.message);
   } finally {
@@ -2575,6 +2811,7 @@ async function autoSavePresets() {
       method: 'POST',
       body: JSON.stringify(collectPresetPayload())
     });
+    if (currentView === 'story' && document.querySelector('.storyboard-table')) renderStory();
   } catch (e) {
     notify('自动保存失败: ' + e.message);
   }

@@ -1,9 +1,11 @@
 package com.noval.workbench.interfaces.rest;
 
+import com.noval.workbench.application.BatchSubmitResult;
 import com.noval.workbench.application.ShotService;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 import com.noval.workbench.interfaces.rest.dto.BatchSubmitResponse;
+import com.noval.workbench.interfaces.rest.dto.ShotPresetHighlightRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotResponse;
 import com.noval.workbench.interfaces.rest.dto.ErrorResponse;
@@ -93,6 +95,8 @@ public class ShotController {
                 .mainImageUrl(request.getMainImageUrl() != null ? request.getMainImageUrl() : existing.getMainImageUrl())
                 .altImageUrls(request.getAltImageUrls() != null ? request.getAltImageUrls() : existing.getAltImageUrls())
                 .tags(request.getTags() != null ? request.getTags() : existing.getTags())
+                .presetHighlights(existing.getPresetHighlights())
+                .presetHighlightsManual(existing.isPresetHighlightsManual())
                 .state(request.getState() != null ? ShotState.valueOf(request.getState()) : existing.getState())
                 .errorMessage(existing.getErrorMessage())
                 .build();
@@ -128,8 +132,9 @@ public class ShotController {
             @RequestParam(required = false, defaultValue = "1") int page,
             @RequestParam(required = false, defaultValue = "10") int size) {
         try {
-            int submitted = shotService.batchGenerate(novelId, scope, page, size);
-            return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
+            BatchSubmitResult result = shotService.batchGenerate(novelId, scope, page, size);
+            return ResponseEntity.ok((Object) new BatchSubmitResponse(
+                    result.getSubmittedCount(), result.getWarnings()));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
                     .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
@@ -150,8 +155,26 @@ public class ShotController {
     @PostMapping("/{id}/generate")
     public ResponseEntity<?> generateSingle(@PathVariable Long id) {
         try {
-            int submitted = shotService.generateSingle(id);
-            return ResponseEntity.ok((Object) new BatchSubmitResponse(submitted));
+            BatchSubmitResult result = shotService.generateSingle(id);
+            return ResponseEntity.ok((Object) new BatchSubmitResponse(
+                    result.getSubmittedCount(), result.getWarnings()));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
+    }
+
+    /**
+     * 手动设置分镜的预设高亮（点击预设名称徽章），标记为手动编辑。
+     * PUT /api/shots/{id}/preset-highlights
+     */
+    @PutMapping("/{id}/preset-highlights")
+    public ResponseEntity<?> updatePresetHighlights(
+            @PathVariable Long id,
+            @RequestBody ShotPresetHighlightRequest request) {
+        try {
+            Shot updated = shotService.setPresetHighlights(id, request.toDomainHighlights());
+            return ResponseEntity.ok((Object) ShotResponse.from(updated));
         } catch (IllegalArgumentException e) {
             return ResponseEntity.badRequest()
                     .body((Object) new ErrorResponse("Bad Request", e.getMessage()));

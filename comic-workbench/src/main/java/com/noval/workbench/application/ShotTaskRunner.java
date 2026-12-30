@@ -1,14 +1,18 @@
 package com.noval.workbench.application;
 
 import com.noval.gateway.application.ChatService;
+import com.noval.gateway.application.ImageComposeService;
 import com.noval.gateway.application.ImageGenService;
+import com.noval.gateway.domain.model.Capability;
 import com.noval.gateway.domain.model.ChatCommand;
 import com.noval.gateway.domain.model.ChatResult;
+import com.noval.gateway.domain.model.ImageComposeCommand;
 import com.noval.gateway.domain.model.ImageGenCommand;
 import com.noval.gateway.domain.model.ImageGenResult;
 import com.noval.workbench.domain.model.ArtStyle;
 import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.model.Preset;
+import com.noval.workbench.domain.model.PresetHighlight;
 import com.noval.workbench.domain.model.PresetItem;
 import com.noval.workbench.domain.model.Prompt;
 import com.noval.workbench.domain.model.Shot;
@@ -51,6 +55,8 @@ public class ShotTaskRunner {
     private final ArtStyleRepository artStyleRepository;
     private final ChatService chatService;
     private final ImageGenService imageGenService;
+    private final ImageComposeService imageComposeService;
+    private final GatewayModelCatalogService modelCatalogService;
     private final LocalImageStorage localImageStorage;
     private final ExecutorService executor;
 
@@ -61,6 +67,8 @@ public class ShotTaskRunner {
                           ArtStyleRepository artStyleRepository,
                           ChatService chatService,
                           ImageGenService imageGenService,
+                          ImageComposeService imageComposeService,
+                          GatewayModelCatalogService modelCatalogService,
                           LocalImageStorage localImageStorage,
                           @Value("${workbench.shot.concurrency:2}") int concurrency) {
         this.shotRepository = shotRepository;
@@ -70,6 +78,8 @@ public class ShotTaskRunner {
         this.artStyleRepository = artStyleRepository;
         this.chatService = chatService;
         this.imageGenService = imageGenService;
+        this.imageComposeService = imageComposeService;
+        this.modelCatalogService = modelCatalogService;
         this.localImageStorage = localImageStorage;
 
         int poolSize = concurrency > 0 ? concurrency : 2;
@@ -149,7 +159,13 @@ public class ShotTaskRunner {
             if (cleaned.isEmpty()) {
                 throw new IllegalStateException("模型未返回有效的画面描述词");
             }
-            int updated = shotRepository.completeInference(shotId, cleaned);
+            List<PresetHighlight> highlights = shot.getPresetHighlights();
+            boolean highlightsManual = shot.isPresetHighlightsManual();
+            if (!highlightsManual) {
+                // 未手动编辑过高亮的分镜：按最新推理词与预设名称重新自动匹配
+                highlights = PresetHighlightSupport.matchPresetHighlights(preset, cleaned);
+            }
+            int updated = shotRepository.completeInference(shotId, cleaned, highlights, highlightsManual);
             if (updated == 0) {
                 log.info("推理完成但分镜状态已变化，跳过写回: shotId={}", shotId);
             }
@@ -240,17 +256,40 @@ public class ShotTaskRunner {
             if (prompt.isEmpty()) {
                 throw new IllegalStateException("生图提示词为空，无法生图");
             }
-            String size = mapAspectRatioToSize(setting.getAspectRatio());
+            String aspectRatio = setting.getAspectRatio() == null || setting.getAspectRatio().trim().isEmpty()
+                    ? "9:16" : setting.getAspectRatio().trim();
 
-            ImageGenCommand command = ImageGenCommand.builder()
-                    .model(modelId)
-                    .prompt(prompt)
-                    .n(1)
-                    .size(size)
-                    .responseFormat("url")
-                    .build();
+            Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
+            List<String> referenceUrls = PresetHighlightSupport.resolvePublicImageUrls(
+                    preset, shot.getPresetHighlights());
 
-            ImageGenResult result = imageGenService.generate(command);
+            ImageGenResult result;
+            if (!referenceUrls.isEmpty() && modelCatalogService.supportsCapability(modelId, Capability.IMAGE_COMPOSE)) {
+                log.info("分镜生图使用垫图: shotId={}, imageCount={}", shotId, referenceUrls.size());
+                ImageComposeCommand composeCommand = ImageComposeCommand.builder()
+                        .model(modelId)
+                        .prompt(prompt)
+                        .imageUrls(referenceUrls)
+                        .aspectRatio(aspectRatio)
+                        .resolution("1K")
+                        .build();
+                result = imageComposeService.compose(composeCommand);
+            } else {
+                if (!referenceUrls.isEmpty()) {
+                    log.info("当前图片模型不支持垫图，退回普通生图: shotId={}, model={}", shotId, modelId);
+                } else if (shot.getPresetHighlights() != null && !shot.getPresetHighlights().isEmpty()) {
+                    log.info("高亮项无公网图片，跳过垫图退回普通生图: shotId={}", shotId);
+                }
+                String size = mapAspectRatioToSize(aspectRatio);
+                ImageGenCommand command = ImageGenCommand.builder()
+                        .model(modelId)
+                        .prompt(prompt)
+                        .n(1)
+                        .size(size)
+                        .responseFormat("url")
+                        .build();
+                result = imageGenService.generate(command);
+            }
             if (result == null) {
                 throw new IllegalStateException("生图服务未返回结果");
             }

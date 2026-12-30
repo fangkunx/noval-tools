@@ -77,6 +77,8 @@ public class DatabaseInitializer {
                     "prompt_text TEXT, " +
                     "image_urls TEXT, " +
                     "tags TEXT, " +
+                    "preset_highlights TEXT, " +
+                    "preset_highlights_manual INTEGER DEFAULT 0, " +
                     "state TEXT DEFAULT 'PENDING', " +
                     "main_image_url TEXT, " +
                     "alt_image_urls TEXT, " +
@@ -117,6 +119,8 @@ public class DatabaseInitializer {
             addColumnIfNotExists(conn, "shot", "main_image_url", "TEXT");
             addColumnIfNotExists(conn, "shot", "alt_image_urls", "TEXT");
             addColumnIfNotExists(conn, "shot", "error_message", "TEXT");
+            addColumnIfNotExists(conn, "shot", "preset_highlights", "TEXT");
+            addColumnIfNotExists(conn, "shot", "preset_highlights_manual", "INTEGER DEFAULT 0");
             addColumnIfNotExists(conn, "preset", "plot_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "preset", "character_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "preset", "scene_prompt_template", "TEXT");

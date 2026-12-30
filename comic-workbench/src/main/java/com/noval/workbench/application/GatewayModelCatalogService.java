@@ -86,6 +86,30 @@ public class GatewayModelCatalogService {
         }
     }
 
+    /**
+     * 判断模型是否支持指定能力（如 IMAGE_COMPOSE 垫图）。
+     */
+    public boolean supportsCapability(String modelId, Capability capability) {
+        if (modelId == null || modelId.trim().isEmpty() || capability == null) {
+            return false;
+        }
+        String trimmed = modelId.trim();
+        if (gatewayModelService.supportsCapability(trimmed, capability)) {
+            return true;
+        }
+        // LK888 Provider 在能力集合上声明了 IMAGE_COMPOSE，但模型规格仅声明 IMAGE_GEN，
+        // 因此还需结合模型所属 Provider 的能力判断。
+        for (GatewayProvider provider : routerService.getAllProviders()) {
+            if (provider.findModel(trimmed) != null) {
+                Set<Capability> caps = provider.getSupportedCapabilities();
+                if (caps != null && caps.contains(capability)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private String resolvePlatform(GatewayProvider provider) {
         Set<String> names = provider.getModelPlatformNames();
         if (names != null) {

@@ -1,5 +1,6 @@
 package com.noval.workbench.domain.model;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -16,6 +17,8 @@ public class Shot {
     private final String mainImageUrl;
     private final List<String> altImageUrls;
     private final List<String> tags;
+    private final List<PresetHighlight> presetHighlights;
+    private final boolean presetHighlightsManual;
     private final ShotState state;
     private final String errorMessage;
 
@@ -33,6 +36,10 @@ public class Shot {
         this.tags = builder.tags == null
                 ? Collections.emptyList()
                 : Collections.unmodifiableList(builder.tags);
+        this.presetHighlights = builder.presetHighlights == null
+                ? Collections.emptyList()
+                : Collections.unmodifiableList(new ArrayList<>(builder.presetHighlights));
+        this.presetHighlightsManual = builder.presetHighlightsManual;
         this.state = builder.state;
         this.errorMessage = builder.errorMessage;
     }
@@ -46,6 +53,8 @@ public class Shot {
     public String getMainImageUrl() { return mainImageUrl; }
     public List<String> getAltImageUrls() { return altImageUrls; }
     public List<String> getTags() { return tags; }
+    public List<PresetHighlight> getPresetHighlights() { return presetHighlights; }
+    public boolean isPresetHighlightsManual() { return presetHighlightsManual; }
     public ShotState getState() { return state; }
     public String getErrorMessage() { return errorMessage; }
 
@@ -61,6 +70,8 @@ public class Shot {
         private String mainImageUrl;
         private List<String> altImageUrls;
         private List<String> tags;
+        private List<PresetHighlight> presetHighlights;
+        private boolean presetHighlightsManual;
         private ShotState state = ShotState.PENDING;
         private String errorMessage;
 
@@ -73,6 +84,8 @@ public class Shot {
         public Builder mainImageUrl(String mainImageUrl) { this.mainImageUrl = mainImageUrl; return this; }
         public Builder altImageUrls(List<String> altImageUrls) { this.altImageUrls = altImageUrls; return this; }
         public Builder tags(List<String> tags) { this.tags = tags; return this; }
+        public Builder presetHighlights(List<PresetHighlight> presetHighlights) { this.presetHighlights = presetHighlights; return this; }
+        public Builder presetHighlightsManual(boolean presetHighlightsManual) { this.presetHighlightsManual = presetHighlightsManual; return this; }
         public Builder state(ShotState state) { this.state = state; return this; }
         public Builder errorMessage(String errorMessage) { this.errorMessage = errorMessage; return this; }
         public Shot build() { return new Shot(this); }

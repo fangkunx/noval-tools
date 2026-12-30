@@ -1,5 +1,6 @@
 package com.noval.workbench.domain.repository;
 
+import com.noval.workbench.domain.model.PresetHighlight;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 
@@ -18,14 +19,20 @@ public interface ShotRepository {
     void deleteById(Long id);
     void deleteByNovelId(Long novelId);
 
-    /** 原子抢占推理任务：PENDING/FAILED -> INFERRING，并清空错误信息。返回受影响行数。 */
+    /** 原子抢占推理任务：PENDING/FAILED/INFERRED/GENERATED -> INFERRING，并清空错误信息。返回受影响行数。 */
     int claimForInference(Long shotId);
 
     /** 原子抢占生图任务：INFERRED/FAILED 且 promptText 非空 -> GENERATING，并清空错误信息。 */
     int claimForGeneration(Long shotId);
 
-    /** 推理完成：写回 promptText，INFERRING -> INFERRED。 */
-    int completeInference(Long shotId, String promptText);
+    /** 推理完成：写回 promptText 与预设高亮，INFERRING -> INFERRED。 */
+    int completeInference(Long shotId, String promptText,
+                          List<PresetHighlight> presetHighlights,
+                          boolean presetHighlightsManual);
+
+    /** 手动更新分镜预设高亮（同时标记为手动编辑）。 */
+    int updatePresetHighlights(Long shotId, List<PresetHighlight> presetHighlights,
+                               boolean presetHighlightsManual);
 
     /** 生图完成：写回主图/备选图，GENERATING -> GENERATED。 */
     int completeGeneration(Long shotId, String mainImageUrl, List<String> altImageUrls);

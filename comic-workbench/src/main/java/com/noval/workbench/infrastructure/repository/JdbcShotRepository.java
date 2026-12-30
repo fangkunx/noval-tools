@@ -1,5 +1,11 @@
 package com.noval.workbench.infrastructure.repository;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.noval.workbench.domain.model.PresetHighlight;
+import com.noval.workbench.domain.model.PresetType;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 import com.noval.workbench.domain.repository.ShotRepository;
@@ -19,6 +25,7 @@ import java.util.stream.Collectors;
 public class JdbcShotRepository implements ShotRepository {
 
     private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
     public JdbcShotRepository(JdbcTemplate jdbcTemplate) {
         this.jdbcTemplate = jdbcTemplate;
@@ -67,11 +74,13 @@ public class JdbcShotRepository implements ShotRepository {
 
     private Long insert(Shot shot) {
         jdbcTemplate.update(
-                "INSERT INTO shot (novel_id, sequence, original_text, scene_description, prompt_text, tags, state, main_image_url, alt_image_urls, error_message) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO shot (novel_id, sequence, original_text, scene_description, prompt_text, tags, preset_highlights, preset_highlights_manual, state, main_image_url, alt_image_urls, error_message) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 shot.getNovelId(), shot.getSequence(), shot.getOriginalText(),
                 shot.getSceneDescription(), shot.getPromptText(),
                 serializeList(shot.getTags()),
+                serializeHighlights(shot.getPresetHighlights()),
+                shot.isPresetHighlightsManual() ? 1 : 0,
                 shot.getState().name(),
                 shot.getMainImageUrl(), serializeList(shot.getAltImageUrls()),
                 shot.getErrorMessage()
@@ -81,10 +90,12 @@ public class JdbcShotRepository implements ShotRepository {
 
     private void update(Shot shot) {
         jdbcTemplate.update(
-                "UPDATE shot SET novel_id=?, sequence=?, original_text=?, scene_description=?, prompt_text=?, tags=?, state=?, main_image_url=?, alt_image_urls=?, error_message=? WHERE id=?",
+                "UPDATE shot SET novel_id=?, sequence=?, original_text=?, scene_description=?, prompt_text=?, tags=?, preset_highlights=?, preset_highlights_manual=?, state=?, main_image_url=?, alt_image_urls=?, error_message=? WHERE id=?",
                 shot.getNovelId(), shot.getSequence(), shot.getOriginalText(),
                 shot.getSceneDescription(), shot.getPromptText(),
                 serializeList(shot.getTags()),
+                serializeHighlights(shot.getPresetHighlights()),
+                shot.isPresetHighlightsManual() ? 1 : 0,
                 shot.getState().name(),
                 shot.getMainImageUrl(), serializeList(shot.getAltImageUrls()),
                 shot.getErrorMessage(),
@@ -95,9 +106,10 @@ public class JdbcShotRepository implements ShotRepository {
     @Override
     public int claimForInference(Long shotId) {
         return jdbcTemplate.update(
-                "UPDATE shot SET state = ?, error_message = NULL WHERE id = ? AND state IN (?, ?)",
+                "UPDATE shot SET state = ?, error_message = NULL WHERE id = ? AND state IN (?, ?, ?, ?)",
                 ShotState.INFERRING.name(), shotId,
-                ShotState.PENDING.name(), ShotState.FAILED.name());
+                ShotState.PENDING.name(), ShotState.FAILED.name(),
+                ShotState.INFERRED.name(), ShotState.GENERATED.name());
     }
 
     @Override
@@ -110,10 +122,24 @@ public class JdbcShotRepository implements ShotRepository {
     }
 
     @Override
-    public int completeInference(Long shotId, String promptText) {
+    public int completeInference(Long shotId, String promptText,
+                                 List<PresetHighlight> presetHighlights,
+                                 boolean presetHighlightsManual) {
         return jdbcTemplate.update(
-                "UPDATE shot SET prompt_text = ?, state = ?, error_message = NULL WHERE id = ? AND state = ?",
-                promptText, ShotState.INFERRED.name(), shotId, ShotState.INFERRING.name());
+                "UPDATE shot SET prompt_text = ?, preset_highlights = ?, preset_highlights_manual = ?, state = ?, error_message = NULL WHERE id = ? AND state = ?",
+                promptText, serializeHighlights(presetHighlights),
+                presetHighlightsManual ? 1 : 0,
+                ShotState.INFERRED.name(), shotId, ShotState.INFERRING.name());
+    }
+
+    @Override
+    public int updatePresetHighlights(Long shotId, List<PresetHighlight> presetHighlights,
+                                      boolean presetHighlightsManual) {
+        return jdbcTemplate.update(
+                "UPDATE shot SET preset_highlights = ?, preset_highlights_manual = ? WHERE id = ?",
+                serializeHighlights(presetHighlights),
+                presetHighlightsManual ? 1 : 0,
+                shotId);
     }
 
     @Override
@@ -155,6 +181,47 @@ public class JdbcShotRepository implements ShotRepository {
                 .collect(Collectors.toList());
     }
 
+    private String serializeHighlights(List<PresetHighlight> highlights) {
+        ArrayNode array = objectMapper.createArrayNode();
+        if (highlights != null) {
+            for (PresetHighlight highlight : highlights) {
+                if (highlight == null || highlight.getType() == null) continue;
+                String name = highlight.getName() == null ? "" : highlight.getName().trim();
+                if (name.isEmpty()) continue;
+                ObjectNode node = array.addObject();
+                node.put("type", highlight.getType().name());
+                node.put("name", name);
+            }
+        }
+        try {
+            return objectMapper.writeValueAsString(array);
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    private List<PresetHighlight> deserializeHighlights(String json) {
+        List<PresetHighlight> result = new ArrayList<>();
+        if (json == null || json.trim().isEmpty()) return result;
+        try {
+            JsonNode root = objectMapper.readTree(json);
+            if (root == null || !root.isArray()) return result;
+            for (JsonNode node : root) {
+                String rawType = node.path("type").asText("");
+                PresetType type = PresetType.fromString(rawType);
+                String name = node.path("name").asText("").trim();
+                if (type == null || name.isEmpty()) continue;
+                PresetHighlight highlight = new PresetHighlight(type, name);
+                if (!result.contains(highlight)) {
+                    result.add(highlight);
+                }
+            }
+        } catch (Exception e) {
+            return result;
+        }
+        return result;
+    }
+
     private class ShotRowMapper implements RowMapper<Shot> {
         @Override
         public Shot mapRow(ResultSet rs, int rowNum) throws SQLException {
@@ -166,6 +233,8 @@ public class JdbcShotRepository implements ShotRepository {
                     .sceneDescription(rs.getString("scene_description"))
                     .promptText(rs.getString("prompt_text"))
                     .tags(deserializeList(rs.getString("tags")))
+                    .presetHighlights(deserializeHighlights(rs.getString("preset_highlights")))
+                    .presetHighlightsManual(rs.getInt("preset_highlights_manual") != 0)
                     .state(ShotState.valueOf(rs.getString("state")))
                     .mainImageUrl(rs.getString("main_image_url"))
                     .altImageUrls(deserializeList(rs.getString("alt_image_urls")))

@@ -225,3 +225,36 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .pim-progress-status.running{color:#f3bb1d}
 .pim-progress-status.done{color:#00d4aa}
 .pim-progress-status.fail{color:#ff9b9b}
+/* 分镜预设列：类型颜色徽章，高亮实心亮色，未高亮暗色描边 */
+.storyboard-table td.col-preset{white-space:normal;overflow:visible}
+.preset-badges{display:flex;flex-wrap:wrap;gap:4px}
+.preset-badge{display:inline-flex;align-items:center;max-width:100%;padding:2px 6px;border-radius:4px;font-size:12px;line-height:1.4;border:1px solid transparent;background:transparent;cursor:pointer;user-select:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .15s,border-color .15s,color .15s,filter .15s}
+.preset-badge--character{border-color:#3a8fb7;color:#7ec8e8}
+.preset-badge--scene{border-color:#5f9e5f;color:#93d993}
+.preset-badge--prop{border-color:#b08a3a;color:#e6c069}
+.preset-badge:hover{filter:brightness(1.18);background:rgba(255,255,255,.06)}
+.preset-badge.highlighted{font-weight:700}
+.preset-badge--character.highlighted{background:#3a8fb7;border-color:#3a8fb7;color:#fff}
+.preset-badge--scene.highlighted{background:#4c9a4c;border-color:#4c9a4c;color:#fff}
+.preset-badge--prop.highlighted{background:#c79a3b;border-color:#c79a3b;color:#1a1200}
+/* 分镜台图片描述词列：放大镜按钮 + 完整提示词弹窗 */
+.prompt-cell-wrap{position:relative}
+.prompt-cell-edit{padding-right:28px;padding-bottom:22px}
+.prompt-zoom-btn{position:absolute;right:4px;bottom:4px;z-index:1;width:24px;height:24px;padding:0;display:inline-flex;align-items:center;justify-content:center;background:rgba(28,28,28,.92);border:1px solid #6a5a2a;border-radius:4px;color:var(--gold);cursor:pointer;transition:background .15s,border-color .15s,color .15s,box-shadow .15s}
+.prompt-zoom-btn:hover{background:var(--gold);border-color:var(--gold);color:#3b2900;box-shadow:0 0 8px rgba(245,202,55,.45)}
+.prompt-zoom-btn:active{transform:scale(.95)}
+.full-prompt-back{z-index:20;background:rgba(0,0,0,.78)}
+.full-prompt-modal{width:min(1080px,94vw);height:min(86vh,820px);max-height:90vh;background:#262626;border:1px solid #4a4a4a;border-radius:8px;padding:0;display:flex;flex-direction:column;overflow:hidden}
+.full-prompt-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 18px;border-bottom:1px solid #3a3a3a;background:#1f1f1f;flex-shrink:0}
+.full-prompt-header h3{margin:0;font-size:16px;color:var(--teal);letter-spacing:1px;white-space:nowrap}
+.full-prompt-header small{font-size:12px;color:#8899aa;font-weight:400;margin-left:8px;letter-spacing:0}
+.full-prompt-tools{display:flex;align-items:center;gap:10px}
+.full-prompt-count{font-size:12px;color:#8899aa;min-width:54px;text-align:right}
+.full-prompt-body{flex:1;min-height:0;padding:14px 18px 10px;display:flex}
+.full-prompt-editor{flex:1;width:100%;min-height:0;resize:none;outline:none;background:#1a1a1a;border:1px solid #444;border-radius:5px;color:#e6e6e6;padding:14px 16px;font-size:13.5px;line-height:1.8;font-family:"Microsoft YaHei",system-ui,sans-serif;white-space:pre-wrap;overflow:auto}
+.full-prompt-editor:focus{border-color:var(--teal);box-shadow:0 0 0 1px rgba(0,241,195,.15)}
+.full-prompt-footer{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 18px;border-top:1px solid #3a3a3a;background:#1f1f1f;flex-shrink:0}
+.full-prompt-hint{font-size:12px;color:#888}
+.full-prompt-actions{display:flex;align-items:center;gap:8px}
+.full-prompt-actions .btn{padding:7px 14px;font-size:13px}
+@media (max-width:640px){.full-prompt-modal{width:96vw;height:92vh}.full-prompt-hint{display:none}.full-prompt-footer{justify-content:flex-end}}

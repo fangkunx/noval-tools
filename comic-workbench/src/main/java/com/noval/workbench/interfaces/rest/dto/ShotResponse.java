@@ -3,6 +3,7 @@ package com.noval.workbench.interfaces.rest.dto;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -18,6 +19,8 @@ public class ShotResponse {
     private String mainImageUrl;
     private List<String> altImageUrls;
     private List<String> tags;
+    private List<PresetHighlightDto> presetHighlights;
+    private boolean presetHighlightsManual;
     private String state;
     private String errorMessage;
 
@@ -32,6 +35,17 @@ public class ShotResponse {
         resp.mainImageUrl = shot.getMainImageUrl();
         resp.altImageUrls = shot.getAltImageUrls();
         resp.tags = shot.getTags();
+        List<PresetHighlightDto> highlights = new ArrayList<>();
+        if (shot.getPresetHighlights() != null) {
+            for (com.noval.workbench.domain.model.PresetHighlight highlight : shot.getPresetHighlights()) {
+                PresetHighlightDto dto = PresetHighlightDto.from(highlight);
+                if (dto != null) {
+                    highlights.add(dto);
+                }
+            }
+        }
+        resp.presetHighlights = highlights;
+        resp.presetHighlightsManual = shot.isPresetHighlightsManual();
         resp.state = shot.getState().name();
         resp.errorMessage = shot.getErrorMessage();
         return resp;
@@ -55,6 +69,10 @@ public class ShotResponse {
     public void setAltImageUrls(List<String> altImageUrls) { this.altImageUrls = altImageUrls; }
     public List<String> getTags() { return tags; }
     public void setTags(List<String> tags) { this.tags = tags; }
+    public List<PresetHighlightDto> getPresetHighlights() { return presetHighlights; }
+    public void setPresetHighlights(List<PresetHighlightDto> presetHighlights) { this.presetHighlights = presetHighlights; }
+    public boolean isPresetHighlightsManual() { return presetHighlightsManual; }
+    public void setPresetHighlightsManual(boolean presetHighlightsManual) { this.presetHighlightsManual = presetHighlightsManual; }
     public String getState() { return state; }
     public void setState(String state) { this.state = state; }
     public String getErrorMessage() { return errorMessage; }

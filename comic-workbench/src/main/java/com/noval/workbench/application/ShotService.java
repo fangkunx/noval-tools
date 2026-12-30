@@ -1,17 +1,24 @@
 package com.noval.workbench.application;
 
+import com.noval.gateway.domain.model.Capability;
 import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.model.Novel;
+import com.noval.workbench.domain.model.Preset;
+import com.noval.workbench.domain.model.PresetHighlight;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 import com.noval.workbench.domain.repository.ComicSettingRepository;
 import com.noval.workbench.domain.repository.NovelRepository;
+import com.noval.workbench.domain.repository.PresetRepository;
 import com.noval.workbench.domain.repository.ShotRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -22,6 +29,7 @@ public class ShotService {
 
     private final ShotRepository shotRepository;
     private final NovelRepository novelRepository;
+    private final PresetRepository presetRepository;
     private final ComicSettingRepository comicSettingRepository;
     private final GatewayModelCatalogService modelCatalogService;
     private final ShotTaskRunner shotTaskRunner;
@@ -37,11 +45,13 @@ public class ShotService {
 
     public ShotService(ShotRepository shotRepository,
                        NovelRepository novelRepository,
+                       PresetRepository presetRepository,
                        ComicSettingRepository comicSettingRepository,
                        GatewayModelCatalogService modelCatalogService,
                        ShotTaskRunner shotTaskRunner) {
         this.shotRepository = shotRepository;
         this.novelRepository = novelRepository;
+        this.presetRepository = presetRepository;
         this.comicSettingRepository = comicSettingRepository;
         this.modelCatalogService = modelCatalogService;
         this.shotTaskRunner = shotTaskRunner;
@@ -83,6 +93,8 @@ public class ShotService {
                 .mainImageUrl(shot.getMainImageUrl())
                 .altImageUrls(shot.getAltImageUrls())
                 .tags(shot.getTags())
+                .presetHighlights(shot.getPresetHighlights())
+                .presetHighlightsManual(shot.isPresetHighlightsManual())
                 .state(shot.getState())
                 .errorMessage(shot.getErrorMessage())
                 .build());
@@ -112,13 +124,28 @@ public class ShotService {
                 .mainImageUrl(imageUrl)
                 .altImageUrls(shot.getAltImageUrls())
                 .tags(shot.getTags())
+                .presetHighlights(shot.getPresetHighlights())
+                .presetHighlightsManual(shot.isPresetHighlightsManual())
                 .state(shot.getState())
                 .errorMessage(shot.getErrorMessage())
                 .build());
     }
 
     /**
-     * 提交批量推理：先校验漫画设置中的文本模型，再原子抢占 PENDING/FAILED 分镜并异步执行。
+     * 手动更新分镜的预设高亮（点击名称徽章），并记为手动编辑，后续自动匹配不再覆盖。
+     */
+    public Shot setPresetHighlights(Long shotId, List<PresetHighlight> highlights) {
+        Optional<Shot> opt = shotRepository.findById(shotId);
+        if (!opt.isPresent()) {
+            throw new IllegalArgumentException("分镜不存在: " + shotId);
+        }
+        List<PresetHighlight> sanitized = PresetHighlightSupport.sanitize(highlights);
+        shotRepository.updatePresetHighlights(shotId, sanitized, true);
+        return shotRepository.findById(shotId).orElse(opt.get());
+    }
+
+    /**
+     * 提交批量推理：先校验漫画设置中的文本模型，再原子抢占非进行中的分镜（支持对已推理/已生图分镜二次推理）并异步执行。
      *
      * @return 本次成功提交的分镜数量
      */
@@ -131,7 +158,7 @@ public class ShotService {
         List<Shot> shots = listByScope(novelId, scope, page, size);
         int submitted = 0;
         for (Shot shot : shots) {
-            if (shot.getState() != ShotState.PENDING && shot.getState() != ShotState.FAILED) {
+            if (!canStartInference(shot.getState())) {
                 continue;
             }
             if (shotRepository.claimForInference(shot.getId()) > 0) {
@@ -143,18 +170,27 @@ public class ShotService {
     }
 
     /**
-     * 提交批量生图：先校验漫画设置中的图片模型，再原子抢占 INFERRED/FAILED 且 promptText 非空的分镜并异步执行。
-     *
-     * @return 本次成功提交的分镜数量
+     * 可提交推理的状态：PENDING / FAILED 首次或失败重试，INFERRED / GENERATED 支持二次推理；
+     * INFERRING / GENERATING 进行中不可重复提交。
      */
-    public int batchGenerate(Long novelId, String scope, int page, int size) {
+    private boolean canStartInference(ShotState state) {
+        return state == ShotState.PENDING
+                || state == ShotState.FAILED
+                || state == ShotState.INFERRED
+                || state == ShotState.GENERATED;
+    }
+
+    /**
+     * 提交批量生图：先校验漫画设置中的图片模型，再原子抢占 INFERRED/FAILED 且 promptText 非空的分镜并异步执行。
+     */
+    public BatchSubmitResult batchGenerate(Long novelId, String scope, int page, int size) {
         ComicSetting setting = comicSettingRepository.findByNovelId(novelId).orElse(null);
         String modelId = setting != null ? setting.getImageModelId() : null;
         modelCatalogService.requireImageModel(modelId);
         String resolvedModelId = modelId.trim();
 
         List<Shot> shots = listByScope(novelId, scope, page, size);
-        int submitted = 0;
+        List<Shot> submittedShots = new ArrayList<>();
         for (Shot shot : shots) {
             if (shot.getState() != ShotState.INFERRED && shot.getState() != ShotState.FAILED) {
                 continue;
@@ -165,10 +201,12 @@ public class ShotService {
             }
             if (shotRepository.claimForGeneration(shot.getId()) > 0) {
                 shotTaskRunner.submitGeneration(shot.getId(), resolvedModelId);
-                submitted++;
+                submittedShots.add(shot);
             }
         }
-        return submitted;
+        Preset preset = presetRepository.findByNovelId(novelId).orElse(null);
+        List<String> warnings = collectGenerationWarnings(preset, submittedShots, resolvedModelId);
+        return new BatchSubmitResult(submittedShots.size(), warnings);
     }
 
     /**
@@ -194,10 +232,8 @@ public class ShotService {
 
     /**
      * 提交单个分镜生图：校验漫画设置中的图片模型，原子抢占该分镜后异步执行。
-     *
-     * @return 成功提交返回 1，当前状态不可提交返回 0
      */
-    public int generateSingle(Long shotId) {
+    public BatchSubmitResult generateSingle(Long shotId) {
         Optional<Shot> opt = shotRepository.findById(shotId);
         if (!opt.isPresent()) {
             throw new IllegalArgumentException("分镜不存在: " + shotId);
@@ -206,15 +242,47 @@ public class ShotService {
         ComicSetting setting = comicSettingRepository.findByNovelId(shot.getNovelId()).orElse(null);
         String modelId = setting != null ? setting.getImageModelId() : null;
         modelCatalogService.requireImageModel(modelId);
+        String resolvedModelId = modelId.trim();
         String promptText = shot.getPromptText();
         if (promptText == null || promptText.trim().isEmpty()) {
             throw new IllegalArgumentException("该分镜尚未生成图片描述词，请先推理");
         }
         if (shotRepository.claimForGeneration(shotId) > 0) {
-            shotTaskRunner.submitGeneration(shotId, modelId.trim());
-            return 1;
+            shotTaskRunner.submitGeneration(shotId, resolvedModelId);
+            Preset preset = presetRepository.findByNovelId(shot.getNovelId()).orElse(null);
+            List<String> warnings = collectGenerationWarnings(
+                    preset, Collections.singletonList(shot), resolvedModelId);
+            return new BatchSubmitResult(1, warnings);
         }
-        return 0;
+        return new BatchSubmitResult(0, Collections.<String>emptyList());
+    }
+
+    private List<String> collectGenerationWarnings(Preset preset, List<Shot> shots, String modelId) {
+        Set<String> warnings = new LinkedHashSet<>();
+        if (shots == null || shots.isEmpty()) {
+            return new ArrayList<>();
+        }
+        boolean hasReferenceUrl = false;
+        boolean hasMissingImage = false;
+        for (Shot shot : shots) {
+            List<PresetHighlight> highlights = shot.getPresetHighlights();
+            if (highlights == null || highlights.isEmpty()) {
+                continue;
+            }
+            List<String> urls = PresetHighlightSupport.resolvePublicImageUrls(preset, highlights);
+            if (urls.isEmpty()) {
+                hasMissingImage = true;
+            } else {
+                hasReferenceUrl = true;
+            }
+        }
+        if (hasMissingImage) {
+            warnings.add("部分高亮项无公网图片，已跳过垫图，可先点「一键链接」上传主图");
+        }
+        if (hasReferenceUrl && !modelCatalogService.supportsCapability(modelId, Capability.IMAGE_COMPOSE)) {
+            warnings.add("当前图片模型不支持垫图，已按普通生图处理");
+        }
+        return new ArrayList<>(warnings);
     }
 
     private List<Shot> listByScope(Long novelId, String scope, int page, int size) {

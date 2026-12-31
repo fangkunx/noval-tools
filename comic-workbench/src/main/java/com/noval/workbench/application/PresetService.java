@@ -8,12 +8,14 @@ import com.noval.gateway.domain.model.ChatCommand;
 import com.noval.gateway.domain.model.ChatResult;
 import com.noval.gateway.domain.model.ImageGenCommand;
 import com.noval.gateway.domain.model.ImageGenResult;
+import com.noval.workbench.domain.model.ArtStyle;
 import com.noval.workbench.domain.model.ComicSetting;
 import com.noval.workbench.domain.model.Novel;
 import com.noval.workbench.domain.model.Preset;
 import com.noval.workbench.domain.model.PresetItem;
 import com.noval.workbench.domain.model.PresetType;
 import com.noval.workbench.domain.model.Prompt;
+import com.noval.workbench.domain.repository.ArtStyleRepository;
 import com.noval.workbench.domain.repository.ComicSettingRepository;
 import com.noval.workbench.domain.repository.NovelRepository;
 import com.noval.workbench.domain.repository.PresetRepository;
@@ -30,6 +32,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -91,6 +94,7 @@ public class PresetService {
     private final LocalImageStorage localImageStorage;
     private final CloudImageStorage cloudImageStorage;
     private final PromptRepository promptRepository;
+    private final ArtStyleRepository artStyleRepository;
 
     public PresetService(PresetRepository presetRepository,
                          NovelRepository novelRepository,
@@ -100,7 +104,8 @@ public class PresetService {
                          ImageGenService imageGenService,
                          LocalImageStorage localImageStorage,
                          CloudImageStorage cloudImageStorage,
-                         PromptRepository promptRepository) {
+                         PromptRepository promptRepository,
+                         ArtStyleRepository artStyleRepository) {
         this.presetRepository = presetRepository;
         this.novelRepository = novelRepository;
         this.comicSettingRepository = comicSettingRepository;
@@ -110,6 +115,7 @@ public class PresetService {
         this.localImageStorage = localImageStorage;
         this.cloudImageStorage = cloudImageStorage;
         this.promptRepository = promptRepository;
+        this.artStyleRepository = artStyleRepository;
     }
 
     public Optional<Preset> getByNovelId(Long novelId) {
@@ -346,6 +352,15 @@ public class PresetService {
         String modelId = request.getImageModelId().trim();
 
         String stylePrompt = request.getStylePrompt() == null ? "" : request.getStylePrompt().trim();
+        if (stylePrompt.isEmpty() && request.getStyleId() != null) {
+            ArtStyle style = artStyleRepository.findById(request.getStyleId()).orElse(null);
+            if (style != null) {
+                String resolved = type == PresetType.CHARACTER
+                        ? style.getDescription()
+                        : style.getSceneDescription();
+                stylePrompt = resolved == null ? "" : resolved.trim();
+            }
+        }
         StringBuilder promptBuilder = new StringBuilder();
         if (!description.isEmpty()) {
             promptBuilder.append(description);
@@ -354,6 +369,12 @@ public class PresetService {
         }
         if (!stylePrompt.isEmpty()) {
             promptBuilder.append("，").append(stylePrompt);
+        }
+        if (type == PresetType.SCENE || type == PresetType.PROP) {
+            String suffix = resolvePresetImageSuffix(type);
+            if (!suffix.isEmpty()) {
+                promptBuilder.append("，").append(suffix);
+            }
         }
         String prompt = promptBuilder.toString();
 
@@ -385,6 +406,35 @@ public class PresetService {
             return updated;
         }
         return new PresetItem(name, description, type, imageUrl);
+    }
+
+    /**
+     * 读取公共生图后缀分类与对应类型（场景/道具）后缀分类下的所有非空提示词，
+     * 按分类先后、id 升序用中文逗号拼接。
+     */
+    private String resolvePresetImageSuffix(PresetType type) {
+        StringBuilder sb = new StringBuilder();
+        appendCategoryContents(sb, PresetImageSuffixPromptSeeder.COMMON_CATEGORY);
+        appendCategoryContents(sb, type == PresetType.SCENE
+                ? PresetImageSuffixPromptSeeder.SCENE_CATEGORY
+                : PresetImageSuffixPromptSeeder.PROP_CATEGORY);
+        return sb.toString();
+    }
+
+    private void appendCategoryContents(StringBuilder sb, String category) {
+        List<Prompt> prompts = promptRepository.findByCategory(category);
+        if (prompts == null || prompts.isEmpty()) {
+            return;
+        }
+        List<Prompt> sorted = new ArrayList<>(prompts);
+        sorted.sort(Comparator.comparing(Prompt::getId, Comparator.nullsLast(Long::compareTo)));
+        for (Prompt p : sorted) {
+            if (p == null || p.getContent() == null) continue;
+            String content = p.getContent().trim();
+            if (content.isEmpty()) continue;
+            if (sb.length() > 0) sb.append("，");
+            sb.append(content);
+        }
     }
 
     /**

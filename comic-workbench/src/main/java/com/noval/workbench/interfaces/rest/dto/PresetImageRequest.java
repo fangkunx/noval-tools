@@ -10,6 +10,7 @@ public class PresetImageRequest {
     private String description;
     private String imageModelId;
     private String aspectRatio;
+    private Long styleId;
     private String stylePrompt;
 
     public Long getNovelId() { return novelId; }
@@ -24,6 +25,8 @@ public class PresetImageRequest {
     public void setImageModelId(String imageModelId) { this.imageModelId = imageModelId; }
     public String getAspectRatio() { return aspectRatio; }
     public void setAspectRatio(String aspectRatio) { this.aspectRatio = aspectRatio; }
+    public Long getStyleId() { return styleId; }
+    public void setStyleId(Long styleId) { this.styleId = styleId; }
     public String getStylePrompt() { return stylePrompt; }
     public void setStylePrompt(String stylePrompt) { this.stylePrompt = stylePrompt; }
 }

@@ -20,12 +20,25 @@ public class JdbcPresetRepository implements PresetRepository {
     }
 
     @Override
+    public List<Preset> findAll() {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList("SELECT * FROM preset ORDER BY novel_id ASC, id ASC");
+        List<Preset> presets = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            presets.add(mapRow(row));
+        }
+        return presets;
+    }
+
+    @Override
     public Optional<Preset> findByNovelId(Long novelId) {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList(
                 "SELECT * FROM preset WHERE novel_id = ?", novelId);
         if (rows.isEmpty()) return Optional.empty();
-        Map<String, Object> row = rows.get(0);
-        Preset preset = new Preset.Builder()
+        return Optional.of(mapRow(rows.get(0)));
+    }
+
+    private Preset mapRow(Map<String, Object> row) {
+        return new Preset.Builder()
                 .id(((Number) row.get("id")).longValue())
                 .novelId(((Number) row.get("novel_id")).longValue())
                 .plotSummary((String) row.get("plot_summary"))
@@ -37,7 +50,6 @@ public class JdbcPresetRepository implements PresetRepository {
                 .scenes(parseItems((String) row.get("scenes")))
                 .props(parseItems((String) row.get("props")))
                 .build();
-        return Optional.of(preset);
     }
 
     @Override

@@ -57,6 +57,7 @@ public class DatabaseInitializer {
                     "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
                     "name TEXT NOT NULL, " +
                     "description TEXT, " +
+                    "scene_description TEXT, " +
                     "image_url TEXT, " +
                     "usage_count INTEGER DEFAULT 0)");
 
@@ -127,6 +128,7 @@ public class DatabaseInitializer {
             addColumnIfNotExists(conn, "preset", "scene_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "preset", "prop_prompt_template", "TEXT");
             addColumnIfNotExists(conn, "comic_setting", "inference_prompt_template_id", "INTEGER");
+            addColumnIfNotExists(conn, "art_style", "scene_description", "TEXT");
 
             // 迁移提示词分类：从中文标签转换为枚举 name
             migratePromptCategories(conn);
@@ -202,6 +204,9 @@ public class DatabaseInitializer {
                 {"对话生成", "DIALOGUE_GENERATION"},
                 {"画风描述", "ART_STYLE_DESCRIPTION"},
                 {"前后缀", "PREFIX_SUFFIX"},
+                {"预设生图后缀", "PRESET_IMAGE_SUFFIX"},
+                {"场景生图后缀", "PRESET_SCENE_SUFFIX"},
+                {"道具生图后缀", "PRESET_PROP_SUFFIX"},
                 {"爆款开头", "POPULAR_OPENING"},
                 {"其他", "OTHER"}
         };
@@ -229,7 +234,7 @@ public class DatabaseInitializer {
                 "UPDATE prompt SET category = ? WHERE category NOT IN (" +
                         "'INFERENCE_TEMPLATE','SMART_CHARACTER','SMART_SCENE','SMART_PROP'," +
                         "'CHARACTER_SETTING','SCENE_DESCRIPTION','PLOT_DEVELOPMENT','DIALOGUE_GENERATION'," +
-                        "'ART_STYLE_DESCRIPTION','PREFIX_SUFFIX','POPULAR_OPENING','OTHER')")) {
+                        "'ART_STYLE_DESCRIPTION','PREFIX_SUFFIX','PRESET_IMAGE_SUFFIX','PRESET_SCENE_SUFFIX','PRESET_PROP_SUFFIX','POPULAR_OPENING','OTHER')")) {
             ps.setString(1, "OTHER");
             int count = ps.executeUpdate();
             if (count > 0) {

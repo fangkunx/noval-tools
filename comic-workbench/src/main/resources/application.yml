@@ -6,6 +6,10 @@ spring:
     active: dev
   thymeleaf:
     cache: false
+  servlet:
+    multipart:
+      max-file-size: 30MB
+      max-request-size: 30MB
 
 # workbench 自身的后台任务与本地图片存储
 workbench:

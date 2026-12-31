@@ -32,12 +32,16 @@ public class ArtStyleService {
     }
 
     public ArtStyle update(Long id, ArtStyle artStyle) {
+        int usageCount = artStyleRepository.findById(id)
+                .map(ArtStyle::getUsageCount)
+                .orElse(artStyle.getUsageCount());
         return artStyleRepository.save(ArtStyle.builder()
                 .id(id)
                 .name(artStyle.getName())
                 .description(artStyle.getDescription())
+                .sceneDescription(artStyle.getSceneDescription())
                 .imageUrl(artStyle.getImageUrl())
-                .usageCount(artStyle.getUsageCount())
+                .usageCount(usageCount)
                 .build());
     }
 

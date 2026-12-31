@@ -316,7 +316,7 @@ public class ShotTaskRunner {
         List<String> urls = new ArrayList<>();
         for (String url : result.getUrls()) {
             if (url != null && !url.trim().isEmpty()) {
-                urls.add(url.trim());
+                urls.add(localizeImageUrl(url.trim()));
             }
         }
         if (urls.isEmpty()) {
@@ -327,6 +327,38 @@ public class ShotTaskRunner {
             }
         }
         return urls;
+    }
+
+    /**
+     * 将生图服务返回的远程图片本地化备份到磁盘；下载失败时回退保留原云链接，避免整次生图丢失结果。
+     */
+    private String localizeImageUrl(String url) {
+        if (url == null || url.trim().isEmpty()) {
+            return url;
+        }
+        String trimmed = url.trim();
+        if (trimmed.startsWith("/uploads/")) {
+            return trimmed;
+        }
+        if (trimmed.startsWith("data:")) {
+            try {
+                return localImageStorage.saveBase64Png(trimmed);
+            } catch (Exception e) {
+                log.warn("生图 data 图片本地保存失败，保留原地址: error={}", e.getMessage());
+                return trimmed;
+            }
+        }
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            try {
+                String localUrl = localImageStorage.saveRemoteImage(trimmed);
+                log.info("生图图片已本地备份: {} -> {}", trimmed, localUrl);
+                return localUrl;
+            } catch (Exception e) {
+                log.warn("生图图片本地备份失败，回退云链接: url={}, error={}", trimmed, e.getMessage());
+                return trimmed;
+            }
+        }
+        return trimmed;
     }
 
     private String resolvePromptContent(String promptId) {

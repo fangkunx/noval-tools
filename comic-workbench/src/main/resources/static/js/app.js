@@ -16,15 +16,27 @@ let storyTotal = 0;
 let storyRenderToken = 0; // 防止并发请求时旧响应覆盖新页面
 let storyPollTimer = null; // 批量任务进行中轮询当前页
 let assetFilterNovelId = null; // 资产页小说过滤：null = 显示全部
+let assetFilterType = 'all'; // 资产页类型过滤
+let assetSearchKeyword = ''; // 资产页搜索关键词
+let assetSelectMode = false; // 资产页批量选择模式
+let selectedAssetKeys = new Set(); // 资产页已勾选资产 key
+let assetItemsCache = []; // 资产页当前加载的预设资产
+let assetNovelsCache = []; // 资产页当前加载的小说列表
 let promptCategoryFilter = '全部'; // 我的提示词分类筛选
 let promptEditor = null; // 提示词编辑器的 EasyMDE 实例
+let styleEditor = null; // 画风描述编辑器的 EasyMDE 实例
+let styleSceneEditor = null; // 场景/道具画风描述编辑器的 EasyMDE 实例
+let styleImageUploadPromise = null; // 画风图片上传中的 Promise
+let novelSelectMode = false; // 我的小说：选择模式
+let selectedNovelIds = new Set(); // 我的小说：已选小说 id
 
 // ========== API 调用 ==========
 async function api(path, options = {}) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const resp = await fetch(API_BASE + path, {
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
-    ...options
+    ...options,
+    headers: isFormData ? (options.headers || {}) : { 'Content-Type': 'application/json', ...(options.headers || {}) }
   });
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ error: 'Unknown error' }));
@@ -67,6 +79,14 @@ function addCard(label = '创建新内容') {
 async function show(viewName = 'novels') {
   currentView = viewName;
   if (viewName !== 'story') stopStoryPolling();
+  if (viewName !== 'novels') {
+    novelSelectMode = false;
+    selectedNovelIds.clear();
+  }
+  if (viewName !== 'assets') {
+    assetSelectMode = false;
+    selectedAssetKeys.clear();
+  }
   document.querySelectorAll('.main-nav button').forEach(b =>
     b.classList.toggle('active', b.dataset.view === viewName)
   );
@@ -89,15 +109,26 @@ async function renderNovels() {
   view.innerHTML = `
     <div class="novels">
       ${shell('我的小说', '历史导入的小说内容，以卡片形式展示并支持编辑。',
-        `<button class="btn gold" data-action="select">选择</button>
+        `<button class="btn ${novelSelectMode ? 'teal' : 'gold'}" data-action="select-novels">${novelSelectMode ? '取消选择' : '选择'}</button>
          <input class="search" placeholder="⌕ 搜索小说名字或者小说内容..." />`)}
       ${chips(['全部', '知乎', '番茄', '老福特', '其他'])}
-      <div class="grid novels-grid">
+      ${novelSelectMode ? `
+        <div class="novel-select-bar">
+          <span>已选 <b id="novel-selected-count">${selectedNovelIds.size}</b> 部小说</span>
+          <button class="btn-sm" id="novel-select-all-btn" data-action="novel-select-all">全选</button>
+          <button class="btn-sm danger" data-action="delete-selected-novels" id="novel-delete-selected-btn" ${selectedNovelIds.size ? '' : 'disabled'}>删除所选</button>
+        </div>` : ''}
+      <div class="grid novels-grid ${novelSelectMode ? 'selecting' : ''}">
         ${addCard('创建小说')}
         ${novels.map(n => `
-          <div class="card novel-card ${n.vip ? 'vip' : ''}" data-novel-id="${n.id}" data-action="open-novel">
-            <button class="btn-sm danger novel-delete-btn" data-action="delete-novel" data-novel-id="${n.id}" title="删除小说">删除</button>
-            <div class="bookmark">${n.vip ? '♛' : '♡'}</div>
+          <div class="card novel-card ${n.vip ? 'vip' : ''} ${selectedNovelIds.has(n.id) ? 'selected' : ''}" data-novel-id="${n.id}" data-action="open-novel">
+            <div class="novel-card-head">
+              <div class="novel-card-actions">
+                <input type="checkbox" class="novel-check" data-action="toggle-novel-select" data-novel-id="${n.id}" ${selectedNovelIds.has(n.id) ? 'checked' : ''} title="选择小说" />
+                <button class="btn-sm danger novel-delete-btn" data-action="delete-novel" data-novel-id="${n.id}" title="删除小说">删除</button>
+              </div>
+              <div class="bookmark">${n.vip ? '♛' : '♡'}</div>
+            </div>
             <h3>${n.title || '未命名'}</h3>
             <p class="meta">${n.vip ? 'VIP 持续更新' : (n.source || '')}</p>
             <div class="novel-text">${n.content || '暂无内容'}</div>
@@ -107,67 +138,260 @@ async function renderNovels() {
     </div>`;
 }
 
-// ========== 资产库 ==========
+function toggleNovelSelection(card, checkbox, checked) {
+  const nid = parseInt(checkbox?.dataset.novelId || card?.dataset.novelId);
+  if (!nid) return;
+  if (checkbox) checkbox.checked = checked;
+  if (card) card.classList.toggle('selected', checked);
+  if (checked) selectedNovelIds.add(nid); else selectedNovelIds.delete(nid);
+  updateNovelSelectBar();
+}
+
+function updateNovelSelectBar() {
+  const countEl = document.getElementById('novel-selected-count');
+  if (countEl) countEl.textContent = selectedNovelIds.size;
+  const delBtn = document.getElementById('novel-delete-selected-btn');
+  if (delBtn) delBtn.disabled = selectedNovelIds.size === 0;
+  const allBtn = document.getElementById('novel-select-all-btn');
+  if (allBtn) {
+    const checks = Array.from(document.querySelectorAll('.novel-check'));
+    const allSelected = checks.length > 0 && checks.every(cb => cb.checked);
+    allBtn.textContent = allSelected ? '取消全选' : '全选';
+  }
+}
+
+// ========== 资产库（数据源：小说预设） ==========
+function assetKey(a) {
+  return `${a.novelId}|${a.type}|${a.name}`;
+}
+
+function assetTypeLabel(type) {
+  const t = String(type || '').toUpperCase();
+  if (t === 'CHARACTER') return '角色';
+  if (t === 'SCENE') return '场景';
+  if (t === 'PROP') return '道具';
+  return '资产';
+}
+
+function getFilteredAssetItems() {
+  // 未选择小说时不展示任何资产
+  if (assetFilterNovelId == null) return [];
+  const kw = assetSearchKeyword.trim().toLowerCase();
+  return assetItemsCache.filter(a => {
+    if (a.novelId !== assetFilterNovelId) return false;
+    if (assetFilterType !== 'all' && String(a.type).toUpperCase() !== assetFilterType) return false;
+    if (kw) {
+      const name = (a.name || '').toLowerCase();
+      const desc = (a.description || '').toLowerCase();
+      if (!name.includes(kw) && !desc.includes(kw)) return false;
+    }
+    return true;
+  });
+}
+
+function getSelectedAssetItems() {
+  return assetItemsCache.filter(a => selectedAssetKeys.has(assetKey(a)));
+}
+
+function findAssetItem(novelId, type, name) {
+  const nid = parseInt(novelId);
+  const t = String(type || '').toUpperCase();
+  return assetItemsCache.find(a =>
+    a.novelId === nid && String(a.type || '').toUpperCase() === t && a.name === name) || null;
+}
+
+function openAssetBatchImageModal() {
+  const items = getSelectedAssetItems();
+  if (!items.length) { notify('请先勾选要生成形象的资产'); return; }
+  const modalItems = items.map(a => ({
+    novelId: a.novelId,
+    type: String(a.type || 'CHARACTER').toLowerCase(),
+    name: a.name,
+    description: a.description || '',
+    imageUrl: a.imageUrl || '',
+    imageUrls: a.imageUrls || []
+  }));
+  openPresetBatchImageModal(modalItems, { context: 'assets', defaultNovelId: modalItems[0].novelId });
+}
+
+async function uploadSelectedAssetsToCloud(button) {
+  const items = getSelectedAssetItems();
+  if (!items.length) { notify('请先勾选要上传链接的资产'); return; }
+  const withImage = items.filter(a => a.imageUrl && a.imageUrl.trim());
+  const skipped = items.length - withImage.length;
+  if (!withImage.length) { notify('所选资产都没有图片，无法上传云盘'); return; }
+  if (button && button.disabled) return;
+  const originalLabel = button ? button.textContent : '一键链接';
+  if (button) {
+    button.disabled = true;
+    button.textContent = `上传中 0/${withImage.length}`;
+  }
+  let success = 0;
+  let failed = 0;
+  let firstError = '';
+  for (let i = 0; i < withImage.length; i++) {
+    const item = withImage[i];
+    if (button) button.textContent = `上传中 ${i + 1}/${withImage.length}`;
+    try {
+      await api('/api/preset-assets/upload-cloud', {
+        method: 'POST',
+        body: JSON.stringify({ novelId: item.novelId, type: item.type, name: item.name })
+      });
+      success++;
+    } catch (e) {
+      failed++;
+      if (!firstError) firstError = e.message;
+    }
+  }
+  if (button) {
+    button.disabled = false;
+    button.textContent = originalLabel;
+  }
+  const parts = [`成功 ${success} 项`];
+  if (skipped) parts.push(`跳过无图 ${skipped} 项`);
+  if (failed) parts.push(`失败 ${failed} 项${firstError ? `（${firstError}）` : ''}`);
+  notify(`一键链接完成：${parts.join('，')}`);
+  await renderAssets();
+}
+
+function renderAssetCardsHtml() {
+  const list = getFilteredAssetItems();
+  const cards = list.map(a => {
+    const key = assetKey(a);
+    const selected = selectedAssetKeys.has(key);
+    const urls = Array.isArray(a.imageUrls) ? a.imageUrls.filter(Boolean) : [];
+    const mainUrl = a.imageUrl || urls[urls.length - 1] || '';
+    const type = String(a.type || '').toUpperCase();
+    const typeClass = type === 'CHARACTER' ? 'character' : type === 'SCENE' ? 'scene' : 'prop';
+    const icon = type === 'CHARACTER' ? '♙' : type === 'SCENE' ? '▧' : '◉';
+    const count = urls.length || (mainUrl ? 1 : 0);
+    return `
+      <div class="card asset-card ${selected ? 'selected' : ''}" data-action="open-asset-edit"
+           data-novel-id="${a.novelId}" data-type="${escapeHtml(type)}" data-name="${escapeHtml(a.name || '')}">
+        <input type="checkbox" class="asset-check" data-action="toggle-asset-select"
+               data-novel-id="${a.novelId}" data-type="${escapeHtml(type)}" data-name="${escapeHtml(a.name || '')}"
+               ${selected ? 'checked' : ''} title="选择资产" />
+        <div class="asset-art ${typeClass}">
+          ${mainUrl
+            ? `<img src="${escapeHtml(mainUrl)}" alt="${escapeHtml(a.name || '')}" loading="lazy" onerror="this.parentNode.classList.add('img-failed');this.remove()" />`
+            : `<span class="asset-art-placeholder">${icon}</span>`}
+        </div>
+        <div class="asset-card-body">
+          <div class="asset-card-title-row">
+            <strong class="asset-card-title" title="${escapeHtml(a.name || '')}">${escapeHtml(a.name || '未命名')}</strong>
+            <span class="asset-type-tag type-${typeClass}">${assetTypeLabel(type)}</span>
+          </div>
+          <div class="asset-novel-tag" title="${escapeHtml(a.novelTitle || '')}">《${escapeHtml(a.novelTitle || '未命名小说')}》</div>
+          <div class="asset-card-desc" title="${escapeHtml(a.description || '')}">${escapeHtml(a.description || '暂无描述')}</div>
+          <div class="asset-card-foot">
+            <span class="asset-img-count">${count ? `${count} 张图` : '暂无图片'}</span>
+            <span class="asset-card-actions">
+              <button class="btn-sm" data-action="open-asset-edit" data-novel-id="${a.novelId}"
+                      data-type="${escapeHtml(type)}" data-name="${escapeHtml(a.name || '')}">编辑</button>
+              <button class="btn-sm danger" data-action="delete-asset" data-novel-id="${a.novelId}"
+                      data-type="${escapeHtml(type)}" data-name="${escapeHtml(a.name || '')}">删除</button>
+            </span>
+          </div>
+        </div>
+      </div>`;
+  }).join('');
+  let emptyHint = '';
+  if (assetFilterNovelId == null) {
+    emptyHint = `<div class="asset-empty-hint">请先选择小说，查看该小说预设中的角色 / 场景 / 道具。</div>`;
+  } else if (list.length === 0) {
+    emptyHint = `<div class="asset-empty-hint">没有符合条件的资产。可以切换筛选条件，或到「分镜台 → 预设设置」中推理生成角色/场景/道具。</div>`;
+  }
+  return `${addCard('创建资产')}${cards}${emptyHint}`;
+}
+
+function updateAssetSelectBar() {
+  const countEl = document.getElementById('asset-selected-count');
+  if (countEl) countEl.textContent = selectedAssetKeys.size;
+  const delBtn = document.getElementById('asset-delete-selected-btn');
+  if (delBtn) {
+    delBtn.disabled = selectedAssetKeys.size === 0;
+    delBtn.textContent = selectedAssetKeys.size ? `删除(${selectedAssetKeys.size})` : '删除';
+  }
+  const allBtn = document.getElementById('asset-select-all-btn');
+  if (allBtn) {
+    const visible = getFilteredAssetItems();
+    const allSelected = visible.length > 0 && visible.every(a => selectedAssetKeys.has(assetKey(a)));
+    allBtn.textContent = allSelected ? '取消全选' : '全选';
+  }
+}
+
+function renderAssetGrid() {
+  const grid = document.getElementById('assets-grid');
+  if (!grid) return;
+  grid.classList.toggle('selecting', assetSelectMode);
+  grid.innerHTML = renderAssetCardsHtml();
+  updateAssetSelectBar();
+}
+
 async function renderAssets() {
-  // 并行加载小说列表和资产
   let novels = [];
   let assets = [];
   try { novels = await api('/api/novels'); } catch (e) {}
-  try {
-    const novelIdParam = assetFilterNovelId != null ? `&novelId=${assetFilterNovelId}` : '';
-    assets = await api(`/api/assets?1=1${novelIdParam}`);
-  } catch (e) {}
+  try { assets = await api('/api/preset-assets'); } catch (e) {
+    assets = [];
+    notify('加载资产失败: ' + e.message);
+  }
+  assetNovelsCache = (Array.isArray(novels) ? novels : [])
+    .slice()
+    .sort((a, b) => Number(b.id) - Number(a.id)); // 按小说 ID 倒序，最新的小说排在最前
+  assetItemsCache = Array.isArray(assets) ? assets : [];
 
-  // 构建小说过滤芯片（最多显示若干，超出用"显示全部" + 搜索）
-  const maxVisible = 12;
-  const visibleNovels = novels.slice(0, maxVisible);
-  const hasMore = novels.length > maxVisible;
+  if (assetFilterNovelId != null && !assetNovelsCache.some(n => n.id === assetFilterNovelId)) {
+    assetFilterNovelId = null;
+  }
+  // 默认选择最新（ID 最大）的小说
+  if (assetFilterNovelId == null && assetNovelsCache.length) {
+    assetFilterNovelId = assetNovelsCache[0].id;
+  }
+  const validKeys = new Set(assetItemsCache.map(assetKey));
+  Array.from(selectedAssetKeys).forEach(k => {
+    if (!validKeys.has(k)) selectedAssetKeys.delete(k);
+  });
+
+  const novelOptions = [
+    `<option value="" ${assetFilterNovelId === null ? 'selected' : ''} disabled>请选择小说</option>`,
+    ...assetNovelsCache.map(n =>
+      `<option value="${n.id}" ${assetFilterNovelId === n.id ? 'selected' : ''}>${escapeHtml(n.title || `未命名 #${n.id}`)}</option>`)
+  ].join('');
+  const typeChips = [
+    ['all', '全部'],
+    ['CHARACTER', '角色'],
+    ['SCENE', '场景'],
+    ['PROP', '道具']
+  ].map(([value, label]) =>
+    `<button class="chip ${assetFilterType === value ? 'active' : ''}" data-action="filter-asset-type" data-type="${value}">${label}</button>`
+  ).join('');
 
   view.innerHTML = `
     <div class="assets">
-      ${shell('我的资产', '角色 / 场景 / 道具的三视图与生成结果。',
-        `<button class="btn gold" data-action="select">选择资产</button>
-         <button class="btn teal" data-action="batch">一键形象</button>
-         <button class="btn gold" data-action="batch">一键打标</button>
-         <button class="btn" data-action="batch">一键链接</button>
-         <input class="search" placeholder="⌕ 搜索资产名称或描述..." />`)}
-      <div class="toolbar">
+      ${shell('我的资产', '角色 / 场景 / 道具统一来自小说预设，一键形象与链接结果实时写回预设。',
+        `<button class="btn ${assetSelectMode ? 'teal' : 'gold'}" data-action="asset-select-mode">${assetSelectMode ? '取消选择' : '选择资产'}</button>
+         <button class="btn teal" data-action="asset-batch-image">一键形象</button>
+         <button class="btn gold" data-action="asset-upload-cloud">一键链接</button>
+         <button class="btn danger" id="asset-delete-selected-btn" data-action="delete-selected-assets" ${selectedAssetKeys.size ? '' : 'disabled'}>${selectedAssetKeys.size ? `删除(${selectedAssetKeys.size})` : '删除'}</button>`)}
+      <div class="toolbar asset-toolbar">
         <span class="filter-label">类型：</span>
-        <button class="chip active" data-filter-type="all">全部</button>
-        <button class="chip" data-filter-type="CHARACTER">角色</button>
-        <button class="chip" data-filter-type="SCENE">场景</button>
-        <button class="chip" data-filter-type="PROP">道具</button>
-        <span class="filter-label">内容：</span>
-        <button class="chip active">古代</button>
-        <button class="chip">现代</button>
-        <button class="chip">科幻</button>
-        <button class="chip">玄幻</button>
+        ${typeChips}
       </div>
-      <div class="novel-filter-bar">
-        <span class="filter-label">小说：</span>
-        <div class="novel-filter-chips">
-          <button class="chip ${assetFilterNovelId === null ? 'active' : ''}" data-action="filter-asset-novel" data-novel-id="">显示全部</button>
-          ${visibleNovels.map(n => `
-            <button class="chip ${assetFilterNovelId === n.id ? 'active' : ''}"
-                    data-action="filter-asset-novel" data-novel-id="${n.id}"
-                    title="${escapeHtml(n.title || '')}">${escapeHtml((n.title || '未命名').substring(0, 12))}</button>
-          `).join('')}
-          ${hasMore ? `<button class="chip" data-action="open-novel-filter-search">＋ 更多</button>` : ''}
-        </div>
+      <div class="asset-filter-row">
+        <label class="asset-filter-item">
+          <span class="filter-label">小说：</span>
+          <select id="asset-novel-select" class="asset-novel-select">${novelOptions}</select>
+        </label>
+        <input id="asset-search" class="search asset-search" value="${escapeHtml(assetSearchKeyword)}" placeholder="⌕ 搜索资产名称或描述..." />
       </div>
-      <div class="grid">
-        ${addCard('创建资产')}
-        ${assets.map(a => `
-          <div class="card" data-asset-id="${a.id}">
-            <div class="asset-art ${a.type === 'CHARACTER' ? 'character' : ''}">
-              ${a.type === 'CHARACTER' ? '♙' : a.type === 'SCENE' ? '▧' : '◉'}
-            </div>
-            <div class="card-body">
-              <strong>${a.name || '未命名'}</strong>
-              <div class="meta">♟ ${a.type || '角色'}<br/>ID: ${a.id}</div>
-            </div>
-          </div>
-        `).join('')}
+      ${assetSelectMode ? `
+        <div class="asset-select-bar">
+          <span>已选 <b id="asset-selected-count">${selectedAssetKeys.size}</b> 项资产</span>
+          <button class="btn-sm" id="asset-select-all-btn" data-action="asset-select-all">全选</button>
+        </div>` : ''}
+      <div class="grid asset-grid ${assetSelectMode ? 'selecting' : ''}" id="assets-grid">
+        ${renderAssetCardsHtml()}
       </div>
     </div>`;
 }
@@ -185,11 +409,18 @@ async function renderStyles() {
       <div class="grid">
         ${addCard('新增画风')}
         ${styles.map(s => `
-          <div class="card" data-style-id="${s.id}">
-            <div class="asset-art">✦</div>
-            <h3>${s.name || '未命名'}</h3>
-            <p>${s.description || '暂无描述'}</p>
-            <div class="meta">已使用 ${s.usageCount || 0} 次</div>
+          <div class="card style-card" data-style-id="${s.id}">
+            <div class="asset-art">${s.imageUrl ? `<img src="${escapeHtml(s.imageUrl)}" alt="${escapeHtml(s.name || '')}" onerror="this.parentNode.classList.add('img-failed');this.remove()" />` : '✦'}</div>
+            <h3 title="${escapeHtml(s.name || '未命名')}">${escapeHtml(s.name || '未命名')}</h3>
+            <p class="style-desc-preview" title="${escapeHtml(s.description || '')}">${escapeHtml(s.description || '暂无描述')}</p>
+            <div class="tags style-card-actions">
+              <span class="tag teal">已使用 ${s.usageCount || 0} 次</span>
+              <span class="prompt-card-actions">
+                <button class="btn-sm" data-action="edit-style" data-style-id="${s.id}">编辑</button>
+                <button class="btn-sm danger" data-action="delete-style" data-style-id="${s.id}">删除</button>
+              </span>
+            </div>
+            <div class="meta">id:${s.id}</div>
           </div>
         `).join('')}
       </div>
@@ -350,6 +581,138 @@ async function renderPrompts() {
     </div>`;
 }
 
+function destroyPromptEditor() {
+  if (promptEditor) {
+    try { promptEditor.toTextArea(); } catch (e) { /* 忽略销毁异常 */ }
+    promptEditor = null;
+  }
+}
+
+function buildMarkdownEditor(textarea) {
+  const tb = (name, action, icon, title, noDisable) => ({
+    name, action, className: 'prompt-tb-btn prompt-tb-' + icon + (noDisable ? ' no-disable' : ''), text: '', title
+  });
+  return new EasyMDE({
+    element: textarea,
+    spellChecker: false,
+    status: false,
+    autoDownloadFontAwesome: false,
+    toolbar: [
+      tb('bold', EasyMDE.toggleBold, 'bold', '粗体'),
+      tb('italic', EasyMDE.toggleItalic, 'italic', '斜体'),
+      tb('heading', EasyMDE.toggleHeadingSmaller, 'heading', '标题'),
+      '|',
+      tb('code', EasyMDE.toggleCodeBlock, 'code', '代码块'),
+      tb('quote', EasyMDE.toggleBlockquote, 'quote', '引用'),
+      tb('unordered-list', EasyMDE.toggleUnorderedList, 'ul', '无序列表'),
+      tb('ordered-list', EasyMDE.toggleOrderedList, 'ol', '有序列表'),
+      '|',
+      tb('link', EasyMDE.drawLink, 'link', '链接'),
+      tb('image', EasyMDE.drawImage, 'image', '图片'),
+      '|',
+      tb('preview', EasyMDE.togglePreview, 'preview', '预览', true),
+      tb('side-by-side', EasyMDE.toggleSideBySide, 'side', '分屏预览', true),
+      tb('fullscreen', EasyMDE.toggleFullScreen, 'fullscreen', '全屏', true)
+    ],
+    placeholder: '请输入内容（支持 Markdown 语法）',
+    sideBySideFullscreen: false,
+    renderingConfig: {
+      singleLineBreaks: false,
+      codeSyntaxHighlight: false
+    },
+    minHeight: '300px'
+  });
+}
+
+function initPromptEditor() {
+  if (typeof EasyMDE === 'undefined') return;
+  setTimeout(() => {
+    const textarea = document.getElementById('prompt-content');
+    if (!textarea || promptEditor) return;
+    promptEditor = buildMarkdownEditor(textarea);
+  }, 100);
+}
+
+function destroyStyleEditor() {
+  if (styleEditor) {
+    try { styleEditor.toTextArea(); } catch (e) { /* 忽略销毁异常 */ }
+    styleEditor = null;
+  }
+  if (styleSceneEditor) {
+    try { styleSceneEditor.toTextArea(); } catch (e) { /* 忽略销毁异常 */ }
+    styleSceneEditor = null;
+  }
+}
+
+function initStyleEditor() {
+  if (typeof EasyMDE === 'undefined') return;
+  setTimeout(() => {
+    const textarea = document.getElementById('style-desc');
+    if (textarea && !styleEditor) {
+      styleEditor = buildMarkdownEditor(textarea);
+    }
+    const sceneTextarea = document.getElementById('style-scene-desc');
+    if (sceneTextarea && !styleSceneEditor) {
+      styleSceneEditor = buildMarkdownEditor(sceneTextarea);
+    }
+  }, 100);
+}
+
+async function openStyleModal(styleId) {
+  let style = { name: '', description: '', imageUrl: '' };
+  if (styleId) {
+    try {
+      style = await api(`/api/styles/${styleId}`);
+    } catch (e) {
+      notify('加载画风失败: ' + e.message);
+      return;
+    }
+  }
+  destroyPromptEditor();
+  destroyStyleEditor();
+  modalRoot.innerHTML = `
+    <div class="modal-back">
+      <div class="modal prompt-edit-modal style-edit-modal">
+        <h2>${styleId ? '编辑画风' : '新增画风'}</h2>
+        <div class="form-grid">
+          <input type="hidden" id="style-id" value="${styleId || ''}" />
+          <input type="hidden" id="style-image-url" value="${escapeHtml(style.imageUrl || '')}" />
+          <div class="field full"><label>中文名称</label><input id="style-name" value="${escapeHtml(style.name || '')}" placeholder="如：Q版精致日系" /></div>
+          <div class="field full">
+            <label>画风图片</label>
+            <div class="style-image-upload">
+              <div class="style-image-preview" id="style-image-preview">
+                ${style.imageUrl
+                  ? `<img src="${escapeHtml(style.imageUrl)}" alt="画风图片" />`
+                  : `<span class="style-image-empty">暂无图片</span>`}
+              </div>
+              <div class="style-image-upload-side">
+                <input type="file" id="style-image-file" accept="image/png,image/jpeg,image/webp,image/gif" />
+                <div class="style-image-actions">
+                  <small class="style-image-hint">支持 png / jpg / webp / gif，选择后自动上传并预览，最大 30MB</small>
+                  <button type="button" class="btn-sm danger" id="style-image-remove" data-action="remove-style-image" style="${style.imageUrl ? '' : 'display:none'}">删除图片</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="field full">
+            <label>角色画风提示词 <small style="color:#888">（用于生成角色/三视图；支持 Markdown 语法）</small></label>
+            <textarea id="style-desc" class="prompt-edit-content" placeholder="输入生成角色图的画风与版式提示词">${escapeHtml(style.description || '')}</textarea>
+          </div>
+          <div class="field full">
+            <label>场景/道具画风提示词 <small style="color:#888">（用于生成场景、道具；留空则不追加画风提示词；支持 Markdown 语法）</small></label>
+            <textarea id="style-scene-desc" class="prompt-edit-content" placeholder="只填纯画风描述，不要包含人物三视图/角色版式等内容">${escapeHtml(style.sceneDescription || '')}</textarea>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-close>取消</button>
+          <button class="btn teal" data-save>保存</button>
+        </div>
+      </div>
+    </div>`;
+  initStyleEditor();
+}
+
 async function openPromptEditModal(promptId) {
   await loadPromptCategories();
   let prompt;
@@ -359,6 +722,8 @@ async function openPromptEditModal(promptId) {
     notify('加载提示词失败: ' + e.message);
     return;
   }
+  destroyPromptEditor();
+  destroyStyleEditor();
   modalRoot.innerHTML = `
     <div class="modal-back">
       <div class="modal prompt-edit-modal">
@@ -382,33 +747,7 @@ async function openPromptEditModal(promptId) {
       </div>
     </div>`;
   
-  // 初始化 EasyMDE 编辑器
-  if (typeof EasyMDE !== 'undefined') {
-    setTimeout(() => {
-      const textarea = document.getElementById('prompt-content');
-      if (textarea) {
-        promptEditor = new EasyMDE({
-          element: textarea,
-          spellChecker: false,
-          status: false,
-          autoDownloadFontAwesome: false,
-          toolbar: [
-            'bold', 'italic', 'heading', '|',
-            'code', 'quote', 'unordered-list', 'ordered-list', '|',
-            'link', 'image', '|',
-            'preview', 'side-by-side', 'fullscreen', '|',
-            'guide'
-          ],
-          placeholder: '请输入内容（支持 Markdown 语法）',
-          renderingConfig: {
-            singleLineBreaks: false,
-            codeSyntaxHighlight: false
-          },
-          minHeight: '300px'
-        });
-      }
-    }, 100);
-  }
+  initPromptEditor();
 }
 
 // ========== 账号池 ==========
@@ -928,7 +1267,70 @@ function openModal(title, body) {
 function notify(msg) {
   toast.textContent = msg;
   toast.classList.add('show');
-  setTimeout(() => toast.classList.remove('show'), 1800);
+  clearTimeout(notify._timer);
+  notify._timer = setTimeout(() => toast.classList.remove('show'), 2200);
+}
+
+/**
+ * 统一确认弹窗（替代浏览器原生 confirm）
+ */
+function showConfirm(options = {}) {
+  const {
+    title = '请确认操作',
+    message = '',
+    confirmText = '确定',
+    cancelText = '取消',
+    tone = 'danger'
+  } = typeof options === 'string' ? { message: options } : options;
+
+  return new Promise(resolve => {
+    let root = document.getElementById('confirm-root');
+    if (!root) {
+      root = document.createElement('div');
+      root.id = 'confirm-root';
+      document.body.appendChild(root);
+    }
+    const icons = {
+      danger: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>',
+      warning: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
+      info: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>'
+    };
+    root.innerHTML = `
+      <div class="confirm-back">
+        <div class="confirm-dialog tone-${escapeHtml(tone)}" role="alertdialog" aria-modal="true">
+          <div class="confirm-icon">${icons[tone] || icons.warning}</div>
+          <div class="confirm-content">
+            <h3>${escapeHtml(title)}</h3>
+            ${message ? `<p>${escapeHtml(message)}</p>` : ''}
+          </div>
+          <div class="confirm-actions">
+            <button type="button" class="btn confirm-cancel">${escapeHtml(cancelText)}</button>
+            <button type="button" class="btn confirm-ok ${tone === 'danger' ? 'danger' : 'teal'}">${escapeHtml(confirmText)}</button>
+          </div>
+        </div>
+      </div>`;
+
+    const back = root.querySelector('.confirm-back');
+    const okBtn = root.querySelector('.confirm-ok');
+    const cancelBtn = root.querySelector('.confirm-cancel');
+    let settled = false;
+    const finish = value => {
+      if (settled) return;
+      settled = true;
+      document.removeEventListener('keydown', onKey);
+      root.innerHTML = '';
+      resolve(value);
+    };
+    const onKey = e => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    };
+    okBtn.addEventListener('click', () => finish(true));
+    cancelBtn.addEventListener('click', () => finish(false));
+    back.addEventListener('mousedown', e => { if (e.target === back) finish(false); });
+    document.addEventListener('keydown', onKey);
+    setTimeout(() => okBtn.focus(), 0);
+  });
 }
 
 function parseDownloadFilename(disposition, fallback) {
@@ -1065,16 +1467,55 @@ document.addEventListener('change', async (e) => {
     storyPage = 1;
     renderStory();
   }
+  if (target.matches('#asset-novel-select')) {
+    assetFilterNovelId = target.value ? parseInt(target.value) : null;
+    renderAssetGrid();
+  }
+  if (target.matches('#style-image-file')) {
+    const file = target.files && target.files[0];
+    const preview = document.getElementById('style-image-preview');
+    const hiddenUrl = document.getElementById('style-image-url');
+    if (!file) return;
+    const previousUrl = hiddenUrl ? hiddenUrl.value : '';
+    // 先本地预览，再上传到后端换成本地地址
+    if (preview && typeof URL !== 'undefined' && URL.createObjectURL) {
+      const objectUrl = URL.createObjectURL(file);
+      preview.innerHTML = `<img src="${objectUrl}" alt="画风图片" />`;
+    }
+    const form = new FormData();
+    form.append('file', file);
+    styleImageUploadPromise = api('/api/styles/upload-image', { method: 'POST', body: form })
+      .then(res => {
+        if (!res || !res.imageUrl) throw new Error('上传接口未返回图片地址');
+        if (hiddenUrl) hiddenUrl.value = res.imageUrl;
+        if (preview) preview.innerHTML = `<img src="${escapeHtml(res.imageUrl)}" alt="画风图片" />`;
+        const removeBtn = document.getElementById('style-image-remove');
+        if (removeBtn) removeBtn.style.display = '';
+        notify('画风图片已上传');
+      })
+      .catch(err => {
+        if (hiddenUrl) hiddenUrl.value = previousUrl;
+        if (preview) {
+          preview.innerHTML = previousUrl
+            ? `<img src="${escapeHtml(previousUrl)}" alt="画风图片" />`
+            : '<span class="style-image-empty">暂无图片</span>';
+        }
+        notify('图片上传失败: ' + err.message);
+      })
+      .finally(() => { styleImageUploadPromise = null; });
+  }
   if (target.matches('.preset-check')) {
     syncPresetCardCheck(target);
     updatePresetSelectedCount();
   }
   if (target.matches('input[name="pim-style"]')) {
     const modal = modalRoot.querySelector('.preset-image-modal');
-    const styles = modal?._styles || [];
-    const style = styles.find(s => String(s.id) === String(target.value));
-    const promptEl = modalRoot.querySelector('#preset-image-style-prompt');
-    if (promptEl) promptEl.value = style ? (style.description || '') : '';
+    if (modal) {
+      const promptEl = modalRoot.querySelector('#preset-image-style-prompt');
+      const autoPrompt = computeBatchAutoStylePrompt(modal, target.value);
+      if (promptEl) promptEl.value = autoPrompt;
+      modal._autoStylePrompt = autoPrompt;
+    }
   }
 });
 
@@ -1200,6 +1641,11 @@ async function flushPendingCellSave() {
 
 document.addEventListener('input', (e) => {
   const target = e.target;
+  if (target.matches('#asset-search')) {
+    assetSearchKeyword = target.value || '';
+    renderAssetGrid();
+    return;
+  }
   if (target.matches('.prompt-cell-edit')) {
     refreshPromptHighlight(target);
   }
@@ -1259,6 +1705,12 @@ document.addEventListener('click', async (e) => {
 
   // 动作处理（优先于 novelId，因为小说卡片同时有 data-action 和 data-novel-id）
   if (action === 'open-novel') {
+    if (novelSelectMode) {
+      const card = target.closest('.novel-card');
+      const cb = card ? card.querySelector('.novel-check') : null;
+      if (cb) toggleNovelSelection(card, cb, !cb.checked);
+      return;
+    }
     // 单击小说卡片 → 打开小说详情编辑（参照设计稿 4.3）
     console.log('点击小说卡片，打开详情:', novelId);
     openNovelDetail(parseInt(novelId));
@@ -1291,12 +1743,180 @@ document.addEventListener('click', async (e) => {
       break;
     }
 
+    case 'filter-asset-type': {
+      assetFilterType = target.dataset.type || 'all';
+      document.querySelectorAll('[data-action="filter-asset-type"]').forEach(b => {
+        b.classList.toggle('active', b.dataset.type === assetFilterType);
+      });
+      renderAssetGrid();
+      break;
+    }
+
+    case 'asset-select-mode': {
+      assetSelectMode = !assetSelectMode;
+      if (!assetSelectMode) selectedAssetKeys.clear();
+      await renderAssets();
+      break;
+    }
+
+    case 'toggle-asset-select': {
+      const novelId = parseInt(target.dataset.novelId);
+      const type = String(target.dataset.type || '').toUpperCase();
+      const name = target.dataset.name || '';
+      if (!novelId || !type) break;
+      const key = `${novelId}|${type}|${name}`;
+      if (target.checked) selectedAssetKeys.add(key); else selectedAssetKeys.delete(key);
+      const card = target.closest('.asset-card');
+      if (card) card.classList.toggle('selected', target.checked);
+      updateAssetSelectBar();
+      break;
+    }
+
+    case 'asset-select-all': {
+      const visible = getFilteredAssetItems();
+      const allSelected = visible.length > 0 && visible.every(a => selectedAssetKeys.has(assetKey(a)));
+      visible.forEach(a => {
+        if (allSelected) selectedAssetKeys.delete(assetKey(a));
+        else selectedAssetKeys.add(assetKey(a));
+      });
+      renderAssetGrid();
+      break;
+    }
+
+    case 'open-asset-edit': {
+      if (assetSelectMode && target.classList.contains('asset-card')) {
+        const key = `${parseInt(target.dataset.novelId)}|${String(target.dataset.type || '').toUpperCase()}|${target.dataset.name || ''}`;
+        const cb = target.querySelector('.asset-check');
+        const checked = cb ? !cb.checked : !selectedAssetKeys.has(key);
+        if (cb) cb.checked = checked;
+        if (checked) selectedAssetKeys.add(key); else selectedAssetKeys.delete(key);
+        target.classList.toggle('selected', checked);
+        updateAssetSelectBar();
+        break;
+      }
+      const item = findAssetItem(target.dataset.novelId, target.dataset.type, target.dataset.name);
+      if (!item) { notify('未找到对应资产，请刷新页面'); break; }
+      await openPresetEditModal(String(item.type).toLowerCase(), item.name, item.description || '', null, null, { asset: item });
+      break;
+    }
+
+    case 'delete-asset': {
+      const item = findAssetItem(target.dataset.novelId, target.dataset.type, target.dataset.name);
+      if (!item) break;
+      if (!await showConfirm({
+        title: '删除资产？',
+        message: `将从《${item.novelTitle || '未命名小说'}》的预设中移除「${item.name}」，此操作不可恢复。`,
+        confirmText: '删除'
+      })) break;
+      try {
+        await api(`/api/preset-assets?novelId=${item.novelId}&type=${encodeURIComponent(item.type)}&name=${encodeURIComponent(item.name)}`, { method: 'DELETE' });
+        selectedAssetKeys.delete(assetKey(item));
+        notify('资产已删除');
+        await renderAssets();
+      } catch (e) {
+        notify('删除失败: ' + e.message);
+      }
+      break;
+    }
+
+    case 'delete-selected-assets': {
+      const items = getSelectedAssetItems();
+      if (!items.length) { notify('请先勾选要删除的资产'); break; }
+      if (!await showConfirm({
+        title: `删除选中的 ${items.length} 项资产？`,
+        message: '将从各自所属的小说预设中移除，此操作不可恢复。',
+        confirmText: '删除'
+      })) break;
+      let success = 0;
+      let failed = 0;
+      let firstError = '';
+      for (const item of items) {
+        try {
+          await api(`/api/preset-assets?novelId=${item.novelId}&type=${encodeURIComponent(item.type)}&name=${encodeURIComponent(item.name)}`, { method: 'DELETE' });
+          selectedAssetKeys.delete(assetKey(item));
+          success++;
+        } catch (e) {
+          failed++;
+          if (!firstError) firstError = e.message;
+        }
+      }
+      notify(`已删除 ${success} 项${failed ? `，失败 ${failed} 项（${firstError}）` : ''}`);
+      await renderAssets();
+      break;
+    }
+
+    case 'asset-batch-image':
+      openAssetBatchImageModal();
+      break;
+
+    case 'asset-upload-cloud':
+      await uploadSelectedAssetsToCloud(target);
+      break;
+
+    case 'toggle-novel-select': {
+      const card = target.closest('.novel-card');
+      toggleNovelSelection(card, target, target.checked);
+      break;
+    }
+
+    case 'select-novels': {
+      novelSelectMode = !novelSelectMode;
+      if (!novelSelectMode) selectedNovelIds.clear();
+      renderNovels();
+      break;
+    }
+
+    case 'novel-select-all': {
+      const cards = Array.from(document.querySelectorAll('.novel-card'));
+      const checks = Array.from(document.querySelectorAll('.novel-check'));
+      const allSelected = checks.length > 0 && checks.every(cb => cb.checked);
+      cards.forEach(card => {
+        const cb = card.querySelector('.novel-check');
+        if (cb) toggleNovelSelection(card, cb, !allSelected);
+      });
+      break;
+    }
+
+    case 'delete-selected-novels': {
+      if (selectedNovelIds.size === 0) break;
+      if (!await showConfirm({
+        title: `删除选中的 ${selectedNovelIds.size} 部小说？`,
+        message: '这些小说下的所有分镜也会一并删除，此操作不可恢复。',
+        confirmText: '删除'
+      })) break;
+      const ids = Array.from(selectedNovelIds);
+      let deleted = 0;
+      try {
+        for (const id of ids) {
+          await api(`/api/novels/${id}`, { method: 'DELETE' });
+          deleted++;
+          selectedNovelIds.delete(id);
+          if (currentNovelId === id) {
+            currentNovelId = null;
+            stopStoryPolling();
+          }
+          if (assetFilterNovelId === id) assetFilterNovelId = null;
+        }
+        await loadNovelList();
+        notify(`已删除 ${deleted} 部小说及关联分镜`);
+      } catch (e) {
+        notify(`已删除 ${deleted} 部，其余删除失败: ` + e.message);
+      }
+      renderNovels();
+      break;
+    }
+
     case 'delete-novel': {
       const nId = parseInt(target.dataset.novelId);
       if (!nId) break;
-      if (!confirm(`确认删除小说 #${nId}？\n该小说下的所有分镜也会一并删除，此操作不可恢复。`)) break;
+      if (!await showConfirm({
+        title: `删除小说 #${nId}？`,
+        message: '该小说下的所有分镜也会一并删除，此操作不可恢复。',
+        confirmText: '删除'
+      })) break;
       try {
         await api(`/api/novels/${nId}`, { method: 'DELETE' });
+        selectedNovelIds.delete(nId);
         if (currentNovelId === nId) {
           currentNovelId = null;
           stopStoryPolling();
@@ -1384,6 +2004,7 @@ document.addEventListener('click', async (e) => {
           </div>`);
       } else if (currentView === 'prompts') {
         await loadPromptCategories();
+        destroyPromptEditor();
         // 如果当前筛选了某个分类（非"全部"），则预选该分类
         const defaultCategory = promptCategoryFilter !== '全部' ? promptCategoryFilter : '';
         openModal('添加提示词', `
@@ -1398,48 +2019,28 @@ document.addEventListener('click', async (e) => {
             </div>
             <div class="field full"><small class="prompt-template-hint">分类为「推理模板」时，内容必须同时包含 ## system 和 ## user 两段。</small></div>
           </div>`);
-        
-        // 初始化 EasyMDE 编辑器
-        if (typeof EasyMDE !== 'undefined') {
-          setTimeout(() => {
-            const textarea = document.getElementById('prompt-content');
-            if (textarea && !promptEditor) {
-              promptEditor = new EasyMDE({
-                element: textarea,
-                spellChecker: false,
-                status: false,
-                autoDownloadFontAwesome: false,
-                toolbar: [
-                  'bold', 'italic', 'heading', '|',
-                  'code', 'quote', 'unordered-list', 'ordered-list', '|',
-                  'link', 'image', '|',
-                  'preview', 'side-by-side', 'fullscreen', '|',
-                  'guide'
-                ],
-                placeholder: '请输入内容（支持 Markdown 语法）',
-                renderingConfig: {
-                  singleLineBreaks: false,
-                  codeSyntaxHighlight: false
-                },
-                minHeight: '300px'
-              });
-            }
-          }, 100);
-        }
+        initPromptEditor();
       } else if (currentView === 'styles') {
-        openModal('新增画风', `
-          <div class="form-grid">
-            <div class="field"><label>中文名称</label><input id="style-name" placeholder="如：Q版精致日系" /></div>
-            <div class="field"><label>画风图片</label><input type="file" /></div>
-            <div class="field full"><label>输出画风描述</label><textarea id="style-desc" placeholder="输入生成画风的提示词"></textarea></div>
-          </div>`);
+        await openStyleModal();
       } else if (currentView === 'assets') {
+        if (!assetNovelsCache.length) {
+          notify('请先创建小说，资产需要绑定到小说预设');
+          break;
+        }
+        const novelOptions = assetNovelsCache.map(n =>
+          `<option value="${n.id}" ${assetFilterNovelId === n.id ? 'selected' : ''}>${escapeHtml(n.title || `未命名 #${n.id}`)}</option>`
+        ).join('');
+        const defaultType = assetFilterType === 'all' ? 'CHARACTER' : assetFilterType;
         openModal('创建资产', `
           <div class="form-grid">
-            <div class="field"><label>名称</label><input id="asset-name" placeholder="请输入名称" /></div>
-            <div class="field"><label>类型</label><select id="asset-type"><option value="CHARACTER">角色</option><option value="SCENE">场景</option><option value="PROP">道具</option></select></div>
-            <div class="field"><label>风格</label><select id="asset-style"><option value="ANCIENT">古代</option><option value="MODERN">现代</option><option value="SCIFI">科幻</option><option value="FANTASY">玄幻</option></select></div>
-            <div class="field full"><label>描述</label><textarea id="asset-desc" placeholder="请输入描述"></textarea></div>
+            <div class="field"><label>所属小说 *</label><select id="asset-novel">${novelOptions}</select></div>
+            <div class="field"><label>类型</label><select id="asset-type">
+              <option value="CHARACTER" ${defaultType === 'CHARACTER' ? 'selected' : ''}>角色</option>
+              <option value="SCENE" ${defaultType === 'SCENE' ? 'selected' : ''}>场景</option>
+              <option value="PROP" ${defaultType === 'PROP' ? 'selected' : ''}>道具</option>
+            </select></div>
+            <div class="field full"><label>名称 *</label><input id="asset-name" placeholder="请输入资产名称" /></div>
+            <div class="field full"><label>描述</label><textarea id="asset-desc" placeholder="请输入角色/场景/道具描述"></textarea></div>
           </div>`);
       } else if (currentView === 'accounts') {
         openModal('添加账号', `
@@ -1455,13 +2056,45 @@ document.addEventListener('click', async (e) => {
       break;
 
     case 'style-add':
-      openModal('新增画风', `
-        <div class="form-grid">
-          <div class="field"><label>中文名称</label><input id="style-name" placeholder="如：Q版精致日系" /></div>
-          <div class="field"><label>画风图片</label><input type="file" /></div>
-          <div class="field full"><label>输出画风描述</label><textarea id="style-desc" placeholder="输入生成画风的提示词"></textarea></div>
-        </div>`);
+      await openStyleModal();
       break;
+
+    case 'edit-style': {
+      const styleId = target.dataset.styleId;
+      if (styleId) await openStyleModal(parseInt(styleId));
+      break;
+    }
+
+    case 'remove-style-image': {
+      const hiddenUrl = document.getElementById('style-image-url');
+      const preview = document.getElementById('style-image-preview');
+      const fileInput = document.getElementById('style-image-file');
+      if (hiddenUrl) hiddenUrl.value = '';
+      if (fileInput) fileInput.value = '';
+      if (preview) preview.innerHTML = '<span class="style-image-empty">暂无图片</span>';
+      const removeBtn = document.getElementById('style-image-remove');
+      if (removeBtn) removeBtn.style.display = 'none';
+      notify('已移除画风图片，保存后生效');
+      break;
+    }
+
+    case 'delete-style': {
+      const styleId = parseInt(target.dataset.styleId);
+      if (!styleId) break;
+      if (!await showConfirm({
+        title: '删除画风？',
+        message: `画风 #${styleId} 删除后不可恢复。`,
+        confirmText: '删除'
+      })) break;
+      try {
+        await api(`/api/styles/${styleId}`, { method: 'DELETE' });
+        notify('画风已删除');
+        await renderStyles();
+      } catch (e) {
+        notify('删除失败: ' + e.message);
+      }
+      break;
+    }
 
     case 'account-settings':
     case 'custom-line':
@@ -1496,7 +2129,11 @@ document.addEventListener('click', async (e) => {
     case 'delete-prompt': {
       const promptId = parseInt(target.dataset.promptId);
       if (!promptId) break;
-      if (!confirm(`确认删除提示词 #${promptId}？此操作不可恢复。`)) break;
+      if (!await showConfirm({
+        title: '删除提示词？',
+        message: `提示词 #${promptId} 删除后不可恢复。`,
+        confirmText: '删除'
+      })) break;
       try {
         await api(`/api/prompts/${promptId}`, { method: 'DELETE' });
         notify('提示词已删除');
@@ -1907,6 +2544,30 @@ document.addEventListener('click', async (e) => {
       const newDesc = mergeTypeSpecificDesc(presetType, rawDesc, modal);
       if (!newName) { notify('请输入名称'); break; }
 
+      const assetCtx = modal._assetContext;
+      if (assetCtx) {
+        try {
+          await api('/api/preset-assets', {
+            method: 'PUT',
+            body: JSON.stringify({
+              novelId: assetCtx.novelId,
+              type: String(presetType || assetCtx.type || '').toUpperCase(),
+              originalName: oldName || assetCtx.name,
+              name: newName,
+              description: newDesc,
+              imageUrl: modal._generatedImageUrl || '',
+              imageUrls: modal._imageUrls || []
+            })
+          });
+          modalRoot.innerHTML = '';
+          notify('资产已保存');
+          await renderAssets();
+        } catch (e) {
+          notify('保存失败: ' + e.message);
+        }
+        break;
+      }
+
       if (cardEl) {
         // 编辑模式：更新现有卡片
         const type = cardEl.dataset.type;
@@ -1989,11 +2650,12 @@ document.addEventListener('click', async (e) => {
       const type = modal._presetType || 'character';
       const matchName = modal.dataset.originalName
         || modal.querySelector('#preset-edit-name')?.value?.trim() || '';
+      const targetNovelId = modal._assetContext?.novelId || currentNovelId;
       try {
         const res = await api('/api/presets/select-image', {
           method: 'POST',
           body: JSON.stringify({
-            novelId: currentNovelId,
+            novelId: targetNovelId,
             type: type.toUpperCase(),
             name: matchName,
             imageUrl
@@ -2002,7 +2664,13 @@ document.addEventListener('click', async (e) => {
         modal._generatedImageUrl = res.imageUrl || imageUrl;
         if (res.imageUrls && res.imageUrls.length) modal._imageUrls = res.imageUrls;
         renderPresetEditPreview(modal);
-        updatePresetCardImageByName(type, matchName, modal._generatedImageUrl, modal._imageUrls);
+        if (modal._assetContext) {
+          modal._assetContext.imageUrl = modal._generatedImageUrl;
+          modal._assetContext.imageUrls = modal._imageUrls;
+          await renderAssets();
+        } else {
+          updatePresetCardImageByName(type, matchName, modal._generatedImageUrl, modal._imageUrls);
+        }
         notify('已设为主图');
       } catch (e) {
         notify('切换主图失败: ' + e.message);
@@ -2038,16 +2706,11 @@ document.addEventListener('click', async (e) => {
 
       try {
         const prompt = buildPresetPrompt(type, name, desc, modal, customPrompt);
-        const arts = await loadStyleList();
-        let stylePrompt = '';
-        if (styleId) {
-          const style = arts.find(s => String(s.id) === String(styleId));
-          if (style?.description) stylePrompt = style.description;
-        }
 
         // 选择生图模型：优先使用漫画设置中的模型，否则取第一个可用模型
+        const targetNovelId = modal._assetContext?.novelId || currentNovelId;
         let setting = {};
-        try { setting = await api(`/api/comic-settings?novelId=${currentNovelId}`); } catch (e) {}
+        try { setting = await api(`/api/comic-settings?novelId=${targetNovelId}`); } catch (e) {}
         let models = [];
         try { models = await api('/api/gateway/models?capability=IMAGE_GEN'); } catch (e) {}
         if (!models || !models.length) {
@@ -2062,13 +2725,14 @@ document.addEventListener('click', async (e) => {
         const res = await api('/api/presets/generate-image', {
           method: 'POST',
           body: JSON.stringify({
-            novelId: currentNovelId,
+            novelId: targetNovelId,
             type: type.toUpperCase(),
             name: matchName,
             description: prompt.promptText,
             imageModelId: modelId,
             aspectRatio,
-            stylePrompt
+            styleId: styleId ? parseInt(styleId) : null,
+            stylePrompt: ''
           })
         });
 
@@ -2079,8 +2743,14 @@ document.addEventListener('click', async (e) => {
           : (modal._imageUrls || []).concat(res.imageUrl);
         renderPresetEditPreview(modal);
 
-        // 回写卡片缩略图、主图与全部候选图
-        updatePresetCardImageByName(type, matchName, res.imageUrl, modal._imageUrls);
+        if (modal._assetContext) {
+          modal._assetContext.imageUrl = modal._generatedImageUrl;
+          modal._assetContext.imageUrls = modal._imageUrls;
+          await renderAssets();
+        } else {
+          // 回写卡片缩略图、主图与全部候选图
+          updatePresetCardImageByName(type, matchName, res.imageUrl, modal._imageUrls);
+        }
         notify('图片已生成，已自动设为主图');
       } catch (e) {
         loadingEl.remove();
@@ -2179,11 +2849,8 @@ document.addEventListener('click', async (e) => {
 
   // 关闭弹窗
   if (target.matches('[data-close]')) {
-    // 销毁 EasyMDE 实例
-    if (promptEditor) {
-      promptEditor.toTextArea();
-      promptEditor = null;
-    }
+    destroyPromptEditor();
+    destroyStyleEditor();
     modalRoot.innerHTML = '';
   }
 
@@ -2235,11 +2902,7 @@ async function handleSave() {
           await api('/api/prompts', { method: 'POST', body: JSON.stringify(payload) });
           notify('提示词已创建');
         }
-        // 销毁 EasyMDE 实例
-        if (promptEditor) {
-          promptEditor.toTextArea();
-          promptEditor = null;
-        }
+        destroyPromptEditor();
         modalRoot.innerHTML = '';
         renderPrompts();
       } catch (e) {
@@ -2249,39 +2912,59 @@ async function handleSave() {
     }
 
     if (document.querySelector('#style-name')) {
-      const name = document.querySelector('#style-name').value;
-      const description = document.querySelector('#style-desc')?.value || '';
+      if (styleImageUploadPromise) {
+        await styleImageUploadPromise;
+      }
+      const name = document.querySelector('#style-name').value.trim();
+      const description = styleEditor ? styleEditor.value()
+        : (document.querySelector('#style-desc')?.value || '');
+      const sceneDescription = styleSceneEditor ? styleSceneEditor.value()
+        : (document.querySelector('#style-scene-desc')?.value || '');
+      const styleId = document.querySelector('#style-id')?.value || '';
+      const imageUrl = document.querySelector('#style-image-url')?.value || '';
 
-      if (name) {
-        await api('/api/styles', {
-          method: 'POST',
-          body: JSON.stringify({ name, description, imageUrl: '' })
-        });
-        notify('画风已创建');
-        modalRoot.innerHTML = '';
-        renderStyles();
+      if (!name) {
+        notify('请输入画风名称');
         return;
       }
+      try {
+        if (styleId) {
+          await api(`/api/styles/${styleId}`, {
+            method: 'PUT',
+            body: JSON.stringify({ name, description, sceneDescription, imageUrl })
+          });
+          notify('画风已保存');
+        } else {
+          await api('/api/styles', {
+            method: 'POST',
+            body: JSON.stringify({ name, description, sceneDescription, imageUrl })
+          });
+          notify('画风已创建');
+        }
+        destroyStyleEditor();
+        modalRoot.innerHTML = '';
+        renderStyles();
+      } catch (e) {
+        notify('保存失败: ' + e.message);
+      }
+      return;
     }
 
     if (document.querySelector('#asset-name')) {
-      const name = document.querySelector('#asset-name').value;
+      const name = (document.querySelector('#asset-name').value || '').trim();
       const type = document.querySelector('#asset-type')?.value || 'CHARACTER';
-      const style = document.querySelector('#asset-style')?.value || 'ANCIENT';
-      const description = document.querySelector('#asset-desc')?.value || '';
-      // 优先使用资产过滤的小说，否则用当前选中的小说
-      const bindNovelId = assetFilterNovelId || currentNovelId;
-
-      if (name) {
-        await api('/api/assets', {
-          method: 'POST',
-          body: JSON.stringify({ name, type, style, description, imageUrl: '', novelId: bindNovelId })
-        });
-        notify('资产已创建');
-        modalRoot.innerHTML = '';
-        renderAssets();
-        return;
-      }
+      const description = (document.querySelector('#asset-desc')?.value || '').trim();
+      const bindNovelId = parseInt(document.querySelector('#asset-novel')?.value || '');
+      if (!bindNovelId) { notify('请选择所属小说'); return; }
+      if (!name) { notify('请输入资产名称'); return; }
+      await api('/api/preset-assets', {
+        method: 'POST',
+        body: JSON.stringify({ novelId: bindNovelId, name, type, description, imageUrl: '' })
+      });
+      notify('资产已创建并写入小说预设');
+      modalRoot.innerHTML = '';
+      await renderAssets();
+      return;
     }
 
     if (document.querySelector('#acc-display')) {
@@ -2644,7 +3327,11 @@ async function openEditShot(shotId) {
 
 // ========== 删除分镜 ==========
 async function deleteShot(shotId) {
-  if (!confirm(`确认删除分镜 #${shotId}？\n此操作不可恢复。`)) return;
+  if (!await showConfirm({
+    title: `删除分镜 #${shotId}？`,
+    message: '删除后不可恢复。',
+    confirmText: '删除'
+  })) return;
   try {
     await api(`/api/shots/${shotId}`, { method: 'DELETE' });
     notify('分镜已删除');
@@ -2769,9 +3456,9 @@ function closePresetPanel() {
 // ========== 预设编辑弹窗 ==========
 // cardEl: 编辑时传入被编辑的卡片，新建时传入 null
 // targetList: 新建时传入目标列表容器，用于插入新卡片
-async function openPresetEditModal(type, name, desc, cardEl, targetList = null) {
+async function openPresetEditModal(type, name, desc, cardEl, targetList = null, options = {}) {
   const label = type === 'character' ? '角色' : type === 'scene' ? '场景' : '道具';
-  const isNew = !cardEl;
+  const isNew = !cardEl && !options.asset;
 
   // 拆出描述中的类型专属字段，避免编辑时重复叠加
   const parsed = splitTypeSpecificDesc(type, desc);
@@ -2829,8 +3516,12 @@ async function openPresetEditModal(type, name, desc, cardEl, targetList = null) 
     `<option value="${s.id}">${escapeHtml(s.name)}</option>`
   ).join('');
 
-  const existingImageUrls = parsePresetCardImageUrls(cardEl);
-  const existingImageUrl = cardEl?.dataset.imageUrl
+  const assetCtx = options.asset || null;
+  const existingImageUrls = assetCtx && Array.isArray(assetCtx.imageUrls)
+    ? assetCtx.imageUrls.filter(Boolean)
+    : parsePresetCardImageUrls(cardEl);
+  const existingImageUrl = assetCtx?.imageUrl
+    || cardEl?.dataset.imageUrl
     || cardEl?.querySelector('.preset-card-thumb')?.getAttribute('src')
     || existingImageUrls[existingImageUrls.length - 1]
     || '';
@@ -2900,6 +3591,7 @@ async function openPresetEditModal(type, name, desc, cardEl, targetList = null) 
   if (modal) {
     modal._editingCard = cardEl;
     modal._targetList = targetList;
+    modal._assetContext = assetCtx;
     modal._presetType = type;
     modal._generatedImageUrl = existingImageUrl;
     modal._imageUrls = existingImageUrls;
@@ -3105,9 +3797,30 @@ function updatePresetSelectedCount() {
 }
 
 // ========== 一键形象弹窗 ==========
-async function openPresetBatchImageModal() {
-  if (!currentNovelId) { notify('请先选择小说'); return; }
-  const items = collectSelectedPresetItems();
+function computeBatchAutoStylePrompt(modal, styleId) {
+  const styles = modal?._styles || [];
+  const style = styles.find(s => String(s.id) === String(styleId));
+  if (!style) return '';
+  const items = modal._items || [];
+  const hasCharacter = items.some(it => it.type === 'character');
+  const hasNonCharacter = items.some(it => it.type !== 'character');
+  // 混合类型留空，由后端按条目类型分别解析对应画风提示词
+  if (hasCharacter && hasNonCharacter) return '';
+  return hasCharacter ? (style.description || '') : (style.sceneDescription || '');
+}
+
+async function openPresetBatchImageModal(externalItems = null, options = {}) {
+  const isAssetContext = options.context === 'assets';
+  let items;
+  let contextNovelId;
+  if (Array.isArray(externalItems)) {
+    items = externalItems;
+    contextNovelId = options.defaultNovelId || (items[0] && items[0].novelId) || currentNovelId;
+  } else {
+    if (!currentNovelId) { notify('请先选择小说'); return; }
+    items = collectSelectedPresetItems();
+    contextNovelId = currentNovelId;
+  }
   if (!items.length) {
     notify('请先勾选要生成形象的角色/场景/道具');
     return;
@@ -3118,7 +3831,9 @@ async function openPresetBatchImageModal() {
   let setting = {};
   try { styles = await api('/api/styles'); } catch (e) {}
   try { models = await api('/api/gateway/models?capability=IMAGE_GEN'); } catch (e) {}
-  try { setting = await api(`/api/comic-settings?novelId=${currentNovelId}`); } catch (e) {}
+  if (contextNovelId) {
+    try { setting = await api(`/api/comic-settings?novelId=${contextNovelId}`); } catch (e) {}
+  }
 
   if (!models || models.length === 0) {
     notify('暂无可用生图模型，请先检查网关模型配置');
@@ -3132,6 +3847,7 @@ async function openPresetBatchImageModal() {
     ? String(setting.artStyleId)
     : '';
   const defaultStyle = styles.find(s => String(s.id) === defaultStyleId);
+  const defaultAutoStylePrompt = computeBatchAutoStylePrompt({ _styles: styles, _items: items }, defaultStyleId);
   const ratios = [
     { value: '9:16', label: '9:16 竖版' },
     { value: '4:3', label: '4:3 横版' },
@@ -3177,8 +3893,8 @@ async function openPresetBatchImageModal() {
             <div class="pim-options">${ratioOptions}</div>
           </div>
           <div class="pim-section">
-            <div class="pim-label">画风提示词 <small>可编辑，将追加到每个条目描述后</small></div>
-            <textarea id="preset-image-style-prompt" class="sp-plot" placeholder="选择画风后会自动填充，也可以直接手动编辑...">${escapeHtml(defaultStyle?.description || '')}</textarea>
+            <div class="pim-label">画风提示词 <small>角色使用角色画风，场景/道具使用场景道具画风；可手动编辑覆盖</small></div>
+            <textarea id="preset-image-style-prompt" class="sp-plot" placeholder="选择画风后会自动填充对应类型提示词；混合类型留空则按条目类型自动匹配，也可直接手动输入覆盖...">${escapeHtml(defaultAutoStylePrompt)}</textarea>
           </div>
           <div class="pim-progress" id="preset-image-progress"></div>
         </div>
@@ -3194,6 +3910,9 @@ async function openPresetBatchImageModal() {
     modal._items = items;
     modal._styles = styles;
     modal._running = false;
+    modal._context = isAssetContext ? 'assets' : 'preset';
+    modal._defaultNovelId = contextNovelId;
+    modal._autoStylePrompt = defaultAutoStylePrompt;
   }
 }
 
@@ -3353,7 +4072,13 @@ async function runPresetBatchImageGeneration(target) {
   const modelId = modal.querySelector('input[name="pim-model"]:checked')?.value || '';
   if (!modelId) { notify('请选择生图模型'); return; }
   const aspectRatio = modal.querySelector('input[name="pim-ratio"]:checked')?.value || '9:16';
-  const stylePrompt = modal.querySelector('#preset-image-style-prompt')?.value?.trim() || '';
+  const styleId = modal.querySelector('input[name="pim-style"]:checked')?.value || '';
+  const stylePromptValue = modal.querySelector('#preset-image-style-prompt')?.value?.trim() || '';
+  const autoStylePrompt = String(modal._autoStylePrompt || '').trim();
+  const isCustomStylePrompt = stylePromptValue !== autoStylePrompt;
+  const styleRequest = isCustomStylePrompt
+    ? { styleId: null, stylePrompt: stylePromptValue }
+    : { styleId: styleId ? parseInt(styleId) : null, stylePrompt: '' };
 
   modal._running = true;
   const originalLabel = target.textContent;
@@ -3370,12 +4095,15 @@ async function runPresetBatchImageGeneration(target) {
 
   let success = 0;
   let failed = 0;
+  const isAssetContext = modal._context === 'assets';
   try {
-    // 先保存当前预设，确保刚编辑/推理出的条目不丢失
-    await api('/api/presets', {
-      method: 'POST',
-      body: JSON.stringify(collectPresetPayload())
-    });
+    // 预设面板场景：先保存当前预设，确保刚编辑/推理出的条目不丢失
+    if (!isAssetContext) {
+      await api('/api/presets', {
+        method: 'POST',
+        body: JSON.stringify(collectPresetPayload())
+      });
+    }
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -3386,22 +4114,26 @@ async function runPresetBatchImageGeneration(target) {
         statusEl.className = 'pim-progress-status running';
       }
       notify(`正在生成 ${i + 1}/${items.length}：${item.name}`);
+      const itemNovelId = item.novelId || modal._defaultNovelId || currentNovelId;
       try {
         const res = await api('/api/presets/generate-image', {
           method: 'POST',
           body: JSON.stringify({
-            novelId: currentNovelId,
+            novelId: itemNovelId,
             type: item.type,
             name: item.name,
             description: item.description,
             imageModelId: modelId,
             aspectRatio,
-            stylePrompt
+            styleId: styleRequest.styleId,
+            stylePrompt: styleRequest.stylePrompt
           })
         });
         item.imageUrl = res.imageUrl;
         item.imageUrls = res.imageUrls || (item.imageUrls || []).concat(res.imageUrl);
-        updatePresetCardImage(item.type, item.name, item.description, res.imageUrl, item.imageUrls);
+        if (!isAssetContext) {
+          updatePresetCardImage(item.type, item.name, item.description, res.imageUrl, item.imageUrls);
+        }
         if (statusEl) {
           statusEl.textContent = '已完成';
           statusEl.className = 'pim-progress-status done';
@@ -3417,7 +4149,11 @@ async function runPresetBatchImageGeneration(target) {
     }
 
     if (success > 0) {
-      await autoSavePresets();
+      if (isAssetContext) {
+        await renderAssets();
+      } else {
+        await autoSavePresets();
+      }
     }
     notify(`一键形象完成：成功 ${success} 项${failed ? `，失败 ${failed} 项` : ''}`);
   } catch (err) {

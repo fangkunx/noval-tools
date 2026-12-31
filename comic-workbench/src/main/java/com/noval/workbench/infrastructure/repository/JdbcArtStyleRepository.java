@@ -45,16 +45,16 @@ public class JdbcArtStyleRepository implements ArtStyleRepository {
 
     private Long insert(ArtStyle artStyle) {
         jdbcTemplate.update(
-                "INSERT INTO art_style (name, description, image_url, usage_count) VALUES (?, ?, ?, ?)",
-                artStyle.getName(), artStyle.getDescription(), artStyle.getImageUrl(), artStyle.getUsageCount()
+                "INSERT INTO art_style (name, description, scene_description, image_url, usage_count) VALUES (?, ?, ?, ?, ?)",
+                artStyle.getName(), artStyle.getDescription(), artStyle.getSceneDescription(), artStyle.getImageUrl(), artStyle.getUsageCount()
         );
         return jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
     }
 
     private void update(ArtStyle artStyle) {
         jdbcTemplate.update(
-                "UPDATE art_style SET name=?, description=?, image_url=?, usage_count=? WHERE id=?",
-                artStyle.getName(), artStyle.getDescription(), artStyle.getImageUrl(), artStyle.getUsageCount(), artStyle.getId()
+                "UPDATE art_style SET name=?, description=?, scene_description=?, image_url=?, usage_count=? WHERE id=?",
+                artStyle.getName(), artStyle.getDescription(), artStyle.getSceneDescription(), artStyle.getImageUrl(), artStyle.getUsageCount(), artStyle.getId()
         );
     }
 
@@ -70,6 +70,7 @@ public class JdbcArtStyleRepository implements ArtStyleRepository {
                     .id(rs.getLong("id"))
                     .name(rs.getString("name"))
                     .description(rs.getString("description"))
+                    .sceneDescription(rs.getString("scene_description"))
                     .imageUrl(rs.getString("image_url"))
                     .usageCount(rs.getInt("usage_count"))
                     .build();

@@ -20,7 +20,10 @@ public enum PromptCategory {
     DIALOGUE_GENERATION("对话生成", "角色对话、内心独白等", 8),
     ART_STYLE_DESCRIPTION("画风描述", "画面风格、技法、参考等", 9),
     PREFIX_SUFFIX("前后缀", "提示词的前缀和后缀", 10),
-    POPULAR_OPENING("爆款开头", "吸引读者的开头模板", 11),
+    PRESET_IMAGE_SUFFIX("预设生图后缀", "生成场景/道具预设图时自动追加的禁止内容", 11),
+    PRESET_SCENE_SUFFIX("场景生图后缀", "生成场景预设图时自动追加的类型限定内容", 12),
+    PRESET_PROP_SUFFIX("道具生图后缀", "生成道具预设图时自动追加的类型限定内容", 13),
+    POPULAR_OPENING("爆款开头", "吸引读者的开头模板", 14),
     OTHER("其他", "未分类的提示词", 99);
 
     private final String label;

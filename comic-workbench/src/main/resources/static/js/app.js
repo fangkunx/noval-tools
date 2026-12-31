@@ -29,6 +29,14 @@ let styleSceneEditor = null; // 场景/道具画风描述编辑器的 EasyMDE �
 let styleImageUploadPromise = null; // 画风图片上传中的 Promise
 let novelSelectMode = false; // 我的小说：选择模式
 let selectedNovelIds = new Set(); // 我的小说：已选小说 id
+let storyColResizeState = null; // 分镜表格列宽拖拽状态
+let storyRowResizeState = null; // 分镜表格行高拖拽状态
+let storyResizeJustEnded = false; // 刚结束列宽/行高拖拽，避免误触发行选中切换
+let storyMainImageResizeObserver = null; // 主图随单元格尺寸自适应观察器
+let selectedStoryShotId = null; // 分镜台当前选中的分镜 id（用于插入分镜）
+let storySelectionNovelId = null; // 当前选中分镜所属小说 id
+const STORY_COL_WIDTHS_KEY = 'storyboard_column_widths_v1'; // 分镜表格列宽本地缓存
+const STORY_ROW_HEIGHTS_KEY = 'storyboard_row_heights_v1'; // 分镜表格行高本地缓存
 
 // ========== API 调用 ==========
 async function api(path, options = {}) {
@@ -1106,6 +1114,139 @@ function renderShotPromptCell(shot) {
   </div>`;
 }
 
+function loadStoryColumnWidths() {
+  try {
+    const raw = localStorage.getItem(STORY_COL_WIDTHS_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr) || arr.length !== 7) return null;
+    const nums = arr.map(Number);
+    if (nums.some(n => !isFinite(n) || n <= 0)) return null;
+    const sum = nums.reduce((a, b) => a + b, 0);
+    if (Math.abs(sum - 100) > 0.5) return null;
+    return nums;
+  } catch (e) {
+    return null;
+  }
+}
+
+function applyStoryColumnWidths() {
+  const ths = document.querySelectorAll('.storyboard-table thead th');
+  if (ths.length !== 7) return;
+  const widths = loadStoryColumnWidths();
+  if (!widths) return;
+  ths.forEach((th, idx) => { th.style.width = widths[idx] + '%'; });
+}
+
+function saveStoryColumnWidths(widthsPx, totalWidth) {
+  if (!Array.isArray(widthsPx) || widthsPx.length !== 7 || !totalWidth) return;
+  const pct = widthsPx.map(w => Number(((w / totalWidth) * 100).toFixed(3)));
+  const sum = pct.reduce((a, b) => a + b, 0);
+  pct[6] = Number((pct[6] + (100 - sum)).toFixed(3));
+  try {
+    localStorage.setItem(STORY_COL_WIDTHS_KEY, JSON.stringify(pct));
+  } catch (e) { /* 忽略本地存储异常 */ }
+}
+
+function stopStoryColumnResize() {
+  const st = storyColResizeState;
+  if (!st) return;
+  storyColResizeState = null;
+  if (st.handle) st.handle.classList.remove('active');
+  document.body.classList.remove('col-resizing');
+  saveStoryColumnWidths(st.currentWidths, st.totalWidth);
+}
+
+function loadStoryRowHeights() {
+  try {
+    const raw = localStorage.getItem(STORY_ROW_HEIGHTS_KEY);
+    if (!raw) return {};
+    const obj = JSON.parse(raw);
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function applyStoryRowHeights() {
+  const map = loadStoryRowHeights();
+  document.querySelectorAll('.storyboard-table tbody tr[data-shot-id]').forEach(tr => {
+    const h = Number(map[tr.dataset.shotId]);
+    if (isFinite(h) && h >= 56 && h <= 600) {
+      tr.style.setProperty('--shot-row-h', h + 'px');
+    }
+  });
+}
+
+function saveStoryRowHeight(shotId, height) {
+  if (!shotId || !isFinite(height)) return;
+  const map = loadStoryRowHeights();
+  map[shotId] = Math.round(height);
+  try {
+    localStorage.setItem(STORY_ROW_HEIGHTS_KEY, JSON.stringify(map));
+  } catch (e) { /* 忽略本地存储异常 */ }
+}
+
+function stopStoryRowResize() {
+  const st = storyRowResizeState;
+  if (!st) return;
+  storyRowResizeState = null;
+  document.body.classList.remove('row-resizing');
+  saveStoryRowHeight(st.shotId, st.currentHeight);
+}
+
+function clearStorySelection() {
+  selectedStoryShotId = null;
+  storySelectionNovelId = null;
+}
+
+function syncStoryRowSelection() {
+  document.querySelectorAll('.storyboard-table tbody tr[data-shot-id]').forEach(tr => {
+    const isSelected = selectedStoryShotId != null && Number(tr.dataset.shotId) === Number(selectedStoryShotId);
+    tr.classList.toggle('selected', isSelected);
+  });
+  const hasSelection = selectedStoryShotId != null && !!document.querySelector('.storyboard-table tbody tr.selected');
+  document.querySelectorAll('[data-action="insert-shot-before"], [data-action="insert-shot-after"]').forEach(btn => {
+    btn.disabled = !hasSelection;
+    btn.title = hasSelection ? '对当前选中的分镜插入新分镜' : '请先点击选中一行分镜';
+  });
+}
+
+function toggleStoryRowSelection(shotId) {
+  if (selectedStoryShotId != null && Number(selectedStoryShotId) === Number(shotId)) {
+    selectedStoryShotId = null;
+  } else {
+    selectedStoryShotId = Number(shotId);
+  }
+  syncStoryRowSelection();
+}
+
+function fitStoryMainImage(cell) {
+  if (!cell) return;
+  const img = cell.querySelector('.main-thumb');
+  if (!img) return;
+  const w = cell.clientWidth;
+  const h = cell.clientHeight;
+  if (w <= 0 || h <= 0) return;
+  img.style.width = w + 'px';
+  img.style.height = h + 'px';
+}
+
+function observeStoryMainImages() {
+  if (storyMainImageResizeObserver) {
+    storyMainImageResizeObserver.disconnect();
+    storyMainImageResizeObserver = null;
+  }
+  const cells = Array.from(document.querySelectorAll('.storyboard-table .main-image-cell'));
+  if (!cells.length) return;
+  cells.forEach(fitStoryMainImage);
+  if (typeof ResizeObserver === 'undefined') return;
+  storyMainImageResizeObserver = new ResizeObserver(entries => {
+    entries.forEach(entry => fitStoryMainImage(entry.target));
+  });
+  cells.forEach(cell => storyMainImageResizeObserver.observe(cell));
+}
+
 async function renderStory() {
   if (!currentNovelId) {
     stopStoryPolling();
@@ -1153,12 +1294,23 @@ async function renderStory() {
     return matched.length ? { ...s, presetHighlights: matched } : s;
   });
 
+  if (storySelectionNovelId !== novelId) {
+    clearStorySelection();
+    storySelectionNovelId = novelId;
+  }
+  if (selectedStoryShotId != null && !displayShots.some(s => Number(s.id) === Number(selectedStoryShotId))) {
+    selectedStoryShotId = null;
+  }
+  const hasSelectedShot = selectedStoryShotId != null;
+  const insertDisabledTitle = hasSelectedShot ? '对当前选中的分镜插入新分镜' : '请先点击选中一行分镜';
   const totalPages = storyPageSize > 0 ? Math.ceil(total / storyPageSize) : 1;
 
   view.innerHTML = `
     <div class="story-view">
       ${shell('小说分镜台', `《${novel ? novel.title : '未命名'}》 · 共 ${total} 个分镜`,
-        `<button class="btn" data-action="batch-infer">批量推理</button>
+        `<button class="btn" data-action="insert-shot-before" ${hasSelectedShot ? '' : 'disabled'} title="${insertDisabledTitle}">↑ 上方插入</button>
+         <button class="btn" data-action="insert-shot-after" ${hasSelectedShot ? '' : 'disabled'} title="${insertDisabledTitle}">↓ 下方插入</button>
+         <button class="btn" data-action="batch-infer">批量推理</button>
          <button class="btn teal" data-action="batch-generate">批量生图</button>
          <button class="btn" data-action="comic-settings">漫画设置</button>
          <button class="btn gold" data-action="export-comic" title="导出全部分镜主图为 ZIP，按 001~00n 命名">导出漫画</button>`)}
@@ -1166,12 +1318,12 @@ async function renderStory() {
         <table class="storyboard-table">
           <thead>
             <tr>
-              <th class="col-seq">序号</th>
-              <th class="col-content">画面内容</th>
-              <th class="col-preset">预设 <button class="btn-sm" data-action="open-preset-panel" title="设置预设">⚙</button></th>
-              <th class="col-prompt">图片描述词</th>
-              <th class="col-main">主图</th>
-              <th class="col-alt">备选图</th>
+              <th class="col-seq">序号<span class="col-resizer" data-col-index="0" title="拖动调整列宽"></span></th>
+              <th class="col-content">画面内容<span class="col-resizer" data-col-index="1" title="拖动调整列宽"></span></th>
+              <th class="col-preset">预设 <button class="btn-sm" data-action="open-preset-panel" title="设置预设">⚙</button><span class="col-resizer" data-col-index="2" title="拖动调整列宽"></span></th>
+              <th class="col-prompt">图片描述词<span class="col-resizer" data-col-index="3" title="拖动调整列宽"></span></th>
+              <th class="col-main">主图<span class="col-resizer" data-col-index="4" title="拖动调整列宽"></span></th>
+              <th class="col-alt">备选图<span class="col-resizer" data-col-index="5" title="拖动调整列宽"></span></th>
               <th class="col-op">操作</th>
             </tr>
           </thead>
@@ -1180,7 +1332,7 @@ async function renderStory() {
             ${displayShots.map(s => {
               const refCtx = buildShotReferenceContext(s, presetItems, activeImageModel);
               return `
-              <tr data-shot-id="${s.id}">
+              <tr data-shot-id="${s.id}" class="${Number(selectedStoryShotId) === Number(s.id) ? 'selected' : ''}">
                 <td class="col-seq"><span class="seq-num">${s.sequence}</span></td>
                 <td class="col-content"><textarea class="cell-edit" data-shot-id="${s.id}" data-field="originalText" title="失焦自动保存">${escapeHtml(s.originalText || '')}</textarea></td>
                 <td class="col-preset">${renderShotPresetCell(s, presetItems)}</td>
@@ -1243,6 +1395,10 @@ async function renderStory() {
         </div>
       </div>
     </div>`;
+
+  applyStoryColumnWidths();
+  applyStoryRowHeights();
+  observeStoryMainImages();
 
   if (shotsLoaded) {
     ensureStoryPolling(hasActiveShots(shots));
@@ -1459,12 +1615,134 @@ function escapeHtml(s) {
 }
 
 // ========== 事件处理 ==========
+// 分镜表格：拖动分隔线调整列宽 / 拖动行底边调整行高
+function startStoryColumnResize(table, index, clientX, handle) {
+  if (!table) return false;
+  const ths = Array.from(table.querySelectorAll('thead th'));
+  if (!Number.isInteger(index) || index < 0 || index >= ths.length - 1) return false;
+  const widths = ths.map(th => th.getBoundingClientRect().width);
+  const totalWidth = widths.reduce((a, b) => a + b, 0);
+  if (!totalWidth) return false;
+  storyColResizeState = {
+    table,
+    ths,
+    index,
+    startX: clientX,
+    startWidths: widths,
+    currentWidths: widths.slice(),
+    totalWidth,
+    handle: handle || null
+  };
+  if (handle) handle.classList.add('active');
+  document.body.classList.add('col-resizing');
+  return true;
+}
+
+document.addEventListener('mousedown', (e) => {
+  const target = e.target;
+  const handle = target && target.closest ? target.closest('.col-resizer') : null;
+  if (handle) {
+    const table = handle.closest('.storyboard-table');
+    if (!table) return;
+    const index = parseInt(handle.dataset.colIndex, 10);
+    if (startStoryColumnResize(table, index, e.clientX, handle)) {
+      e.preventDefault();
+    }
+    return;
+  }
+
+  const td = target && target.closest ? target.closest('.storyboard-table tbody td') : null;
+  if (!td) return;
+  const tr = td.closest('tr[data-shot-id]');
+  if (!tr) return;
+  const rect = td.getBoundingClientRect();
+
+  // 行底边：上下拖动调整行高
+  if (e.clientY >= rect.bottom - 8 && e.clientY <= rect.bottom + 8) {
+    e.preventDefault();
+    storyRowResizeState = {
+      tr,
+      shotId: tr.dataset.shotId,
+      startY: e.clientY,
+      startHeight: tr.getBoundingClientRect().height,
+      currentHeight: tr.getBoundingClientRect().height
+    };
+    document.body.classList.add('row-resizing');
+    return;
+  }
+
+  // 列右边界：左右拖动调整列宽（表体单元格边界也可拖动）
+  if (e.clientX >= rect.right - 8 && e.clientX <= rect.right + 4) {
+    const table = td.closest('.storyboard-table');
+    if (startStoryColumnResize(table, td.cellIndex, e.clientX, null)) {
+      e.preventDefault();
+    }
+  }
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (storyRowResizeState) {
+    const st = storyRowResizeState;
+    if (!document.contains(st.tr)) {
+      stopStoryRowResize();
+      return;
+    }
+    const nextHeight = Math.max(56, Math.min(600, st.startHeight + (e.clientY - st.startY)));
+    st.currentHeight = nextHeight;
+    st.tr.style.setProperty('--shot-row-h', nextHeight + 'px');
+    return;
+  }
+  const st = storyColResizeState;
+  if (!st) return;
+  if (!document.contains(st.table)) {
+    stopStoryColumnResize();
+    return;
+  }
+  const i = st.index;
+  const minWidth = 48;
+  const pairSum = st.startWidths[i] + st.startWidths[i + 1];
+  const maxFirst = Math.max(minWidth, pairSum - minWidth);
+  const nextFirst = Math.max(minWidth, Math.min(maxFirst, st.startWidths[i] + (e.clientX - st.startX)));
+  const nextSecond = pairSum - nextFirst;
+  st.currentWidths = st.startWidths.slice();
+  st.currentWidths[i] = nextFirst;
+  st.currentWidths[i + 1] = nextSecond;
+  st.ths.forEach((th, idx) => {
+    th.style.width = ((st.currentWidths[idx] / st.totalWidth) * 100) + '%';
+  });
+});
+
+document.addEventListener('mouseup', () => {
+  if (storyColResizeState || storyRowResizeState) {
+    storyResizeJustEnded = true;
+    setTimeout(() => { storyResizeJustEnded = false; }, 0);
+  }
+  if (storyColResizeState) stopStoryColumnResize();
+  if (storyRowResizeState) stopStoryRowResize();
+});
+
+// 分镜表格：点击任意行选中/取消选中（不阻止行内原有按钮、输入框和预览操作）
+document.addEventListener('click', (e) => {
+  const row = e.target.closest ? e.target.closest('.storyboard-table tbody tr[data-shot-id]') : null;
+  if (!row) return;
+  if (e.target.closest('.col-resizer')) return;
+  if (storyResizeJustEnded) return;
+  if (e.detail > 1) return;
+  const shotId = parseInt(row.dataset.shotId, 10);
+  if (shotId) toggleStoryRowSelection(shotId);
+});
+window.addEventListener('blur', () => {
+  if (storyColResizeState) stopStoryColumnResize();
+  if (storyRowResizeState) stopStoryRowResize();
+});
+
 // 处理 select 的 change 事件（分页大小选择）
 document.addEventListener('change', async (e) => {
   const target = e.target;
   if (target.matches('.page-size-select')) {
     storyPageSize = parseInt(target.value);
     storyPage = 1;
+    selectedStoryShotId = null;
     renderStory();
   }
   if (target.matches('#asset-novel-select')) {
@@ -2267,6 +2545,7 @@ document.addEventListener('click', async (e) => {
       if (select) {
         storyPageSize = parseInt(select.value);
         storyPage = 1; // 重置到第一页
+        selectedStoryShotId = null;
         renderStory();
       }
       break;
@@ -2275,6 +2554,7 @@ document.addEventListener('click', async (e) => {
     case 'first-page':
       if (storyPage > 1) {
         storyPage = 1;
+        selectedStoryShotId = null;
         renderStory();
       }
       break;
@@ -2282,6 +2562,7 @@ document.addEventListener('click', async (e) => {
     case 'prev-page':
       if (storyPage > 1) {
         storyPage--;
+        selectedStoryShotId = null;
         renderStory();
       }
       break;
@@ -2290,6 +2571,7 @@ document.addEventListener('click', async (e) => {
       const totalPages = storyPageSize > 0 ? Math.ceil(storyTotal / storyPageSize) : 1;
       if (storyPage < totalPages) {
         storyPage++;
+        selectedStoryShotId = null;
         renderStory();
       }
       break;
@@ -2299,6 +2581,7 @@ document.addEventListener('click', async (e) => {
       const totalPages = storyPageSize > 0 ? Math.ceil(storyTotal / storyPageSize) : 1;
       if (storyPage < totalPages) {
         storyPage = totalPages;
+        selectedStoryShotId = null;
         renderStory();
       }
       break;
@@ -2326,6 +2609,56 @@ document.addEventListener('click', async (e) => {
     case 'comic-settings':
       openComicSettings();
       break;
+
+    case 'insert-shot-before':
+      openInsertShotModal('BEFORE');
+      break;
+
+    case 'insert-shot-after':
+      openInsertShotModal('AFTER');
+      break;
+
+    case 'confirm-insert-shot': {
+      const anchorId = target.dataset.anchorId;
+      const position = target.dataset.position;
+      const textarea = document.querySelector('#insert-shot-original-text');
+      const originalText = textarea ? textarea.value : '';
+      if (!anchorId || !position) break;
+      if (!originalText.trim()) {
+        notify('请输入画面内容');
+        if (textarea) textarea.focus();
+        break;
+      }
+      if (target.disabled) break;
+      target.disabled = true;
+      const originalLabel = target.textContent;
+      target.textContent = '插入中...';
+      try {
+        const inserted = await api(`/api/shots/${anchorId}/insert`, {
+          method: 'POST',
+          body: JSON.stringify({ position, originalText })
+        });
+        modalRoot.innerHTML = '';
+        selectedStoryShotId = inserted.id;
+        storySelectionNovelId = currentNovelId;
+        if (storyPageSize > 0) {
+          storyPage = Math.max(1, Math.ceil(inserted.sequence / storyPageSize));
+        } else {
+          storyPage = 1;
+        }
+        await renderStory();
+        const newRow = document.querySelector(`.storyboard-table tbody tr[data-shot-id="${inserted.id}"]`);
+        if (newRow) newRow.scrollIntoView({ block: 'nearest' });
+        notify('已插入分镜');
+      } catch (e) {
+        if (target.isConnected) {
+          target.disabled = false;
+          target.textContent = originalLabel;
+        }
+        notify('插入失败: ' + (e.message || '未知错误'));
+      }
+      break;
+    }
 
     case 'batch-infer':
       await openBatchScopeModal('infer');
@@ -4328,6 +4661,40 @@ async function openInferTemplateModal(shotId) {
         </div>
       </div>
     </div>`;
+}
+
+// ========== 插入分镜弹窗 ==========
+function openInsertShotModal(position) {
+  if (!currentNovelId) { notify('请先选择小说'); return; }
+  if (!selectedStoryShotId) { notify('请先点击选中一行分镜'); return; }
+  const anchorRow = document.querySelector(`.storyboard-table tbody tr[data-shot-id="${selectedStoryShotId}"]`);
+  if (!anchorRow) { notify('请先点击选中一行分镜'); return; }
+  const anchorSeq = (anchorRow.querySelector('.seq-num')?.textContent || '').trim();
+  const anchorText = (anchorRow.querySelector('.cell-edit')?.value || '').trim();
+  const positionLabel = position === 'BEFORE' ? '上方' : '下方';
+  const previewText = anchorText
+    ? (anchorText.length > 80 ? anchorText.slice(0, 80) + '…' : anchorText)
+    : '（无画面内容）';
+  modalRoot.innerHTML = `
+    <div class="modal-back">
+      <div class="modal insert-shot-modal">
+        <h2>在第 ${escapeHtml(anchorSeq)} 个分镜${positionLabel}插入分镜</h2>
+        <p class="insert-shot-anchor">当前选中分镜：${escapeHtml(previewText)}</p>
+        <div class="field full">
+          <label for="insert-shot-original-text">画面内容</label>
+          <textarea id="insert-shot-original-text" placeholder="请输入新分镜的画面内容，可多行输入..."></textarea>
+          <small class="insert-shot-hint">插入后生成 1 条待处理分镜，后续可继续推理词和生图。</small>
+        </div>
+        <div class="modal-foot">
+          <button class="btn" data-close>取消</button>
+          <button class="btn teal" data-action="confirm-insert-shot" data-anchor-id="${selectedStoryShotId}" data-position="${position}">插入分镜</button>
+        </div>
+      </div>
+    </div>`;
+  setTimeout(() => {
+    const ta = document.querySelector('#insert-shot-original-text');
+    if (ta) ta.focus();
+  }, 0);
 }
 
 // ========== 批量操作范围选择弹窗 ==========

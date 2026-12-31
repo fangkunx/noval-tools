@@ -7,6 +7,7 @@ import com.noval.workbench.application.ShotService;
 import com.noval.workbench.domain.model.Shot;
 import com.noval.workbench.domain.model.ShotState;
 import com.noval.workbench.interfaces.rest.dto.BatchSubmitResponse;
+import com.noval.workbench.interfaces.rest.dto.InsertShotRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotPresetHighlightRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotRequest;
 import com.noval.workbench.interfaces.rest.dto.ShotResponse;
@@ -170,6 +171,21 @@ public class ShotController {
     public ResponseEntity<Void> delete(@PathVariable Long id) {
         shotService.delete(id);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * 在指定分镜上方或下方插入一条新分镜。
+     * POST /api/shots/{id}/insert
+     */
+    @PostMapping("/{id}/insert")
+    public ResponseEntity<?> insert(@PathVariable Long id, @RequestBody InsertShotRequest request) {
+        try {
+            Shot inserted = shotService.insert(id, request.getPosition(), request.getOriginalText());
+            return ResponseEntity.ok((Object) ShotResponse.from(inserted));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.badRequest()
+                    .body((Object) new ErrorResponse("Bad Request", e.getMessage()));
+        }
     }
 
     @PostMapping("/batch-infer")

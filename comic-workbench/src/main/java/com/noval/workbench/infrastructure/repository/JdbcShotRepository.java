@@ -168,6 +168,11 @@ public class JdbcShotRepository implements ShotRepository {
     }
 
     @Override
+    public void updateSequence(Long shotId, int sequence) {
+        jdbcTemplate.update("UPDATE shot SET sequence = ? WHERE id = ?", sequence, shotId);
+    }
+
+    @Override
     public void deleteById(Long id) {
         jdbcTemplate.update("DELETE FROM shot WHERE id = ?", id);
     }

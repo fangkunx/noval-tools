@@ -2,6 +2,7 @@ package com.noval.workbench.application;
 
 import com.noval.gateway.domain.model.Capability;
 import com.noval.workbench.domain.model.ComicSetting;
+import com.noval.workbench.domain.model.InsertPosition;
 import com.noval.workbench.domain.model.Novel;
 import com.noval.workbench.domain.model.Preset;
 import com.noval.workbench.domain.model.PresetHighlight;
@@ -14,6 +15,7 @@ import com.noval.workbench.domain.repository.NovelRepository;
 import com.noval.workbench.domain.repository.PresetRepository;
 import com.noval.workbench.domain.repository.ShotRepository;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -195,6 +197,63 @@ public class ShotService {
 
     public void delete(Long id) {
         shotRepository.deleteById(id);
+    }
+
+    /**
+     * 在指定分镜的上方或下方插入一条新分镜，并将该小说全部分镜序号重排为 1..N。
+     */
+    @Transactional
+    public Shot insert(Long anchorShotId, String positionValue, String originalText) {
+        InsertPosition position = InsertPosition.fromString(positionValue);
+        if (position == null) {
+            throw new IllegalArgumentException("插入位置无效");
+        }
+        String text = originalText == null ? "" : originalText.trim();
+        if (text.isEmpty()) {
+            throw new IllegalArgumentException("画面内容不能为空");
+        }
+        Optional<Shot> anchorOpt = shotRepository.findById(anchorShotId);
+        if (!anchorOpt.isPresent()) {
+            throw new IllegalArgumentException("分镜不存在: " + anchorShotId);
+        }
+        Shot anchor = anchorOpt.get();
+        List<Shot> shots = shotRepository.findByNovelId(anchor.getNovelId());
+        int anchorIndex = -1;
+        for (int i = 0; i < shots.size(); i++) {
+            if (anchorShotId.equals(shots.get(i).getId())) {
+                anchorIndex = i;
+                break;
+            }
+        }
+        if (anchorIndex < 0) {
+            throw new IllegalArgumentException("分镜不存在: " + anchorShotId);
+        }
+
+        Shot inserted = shotRepository.save(Shot.builder()
+                .novelId(anchor.getNovelId())
+                .sequence(shots.size() + 1)
+                .originalText(text)
+                .sceneDescription("")
+                .promptText("")
+                .mainImageUrl(null)
+                .altImageUrls(new ArrayList<>())
+                .tags(new ArrayList<>())
+                .presetHighlights(new ArrayList<>())
+                .presetHighlightsManual(false)
+                .state(ShotState.PENDING)
+                .build());
+
+        List<Shot> ordered = new ArrayList<>(shots);
+        int insertIndex = position == InsertPosition.BEFORE ? anchorIndex : anchorIndex + 1;
+        ordered.add(insertIndex, inserted);
+        for (int i = 0; i < ordered.size(); i++) {
+            int sequence = i + 1;
+            Shot item = ordered.get(i);
+            if (item.getSequence() != sequence) {
+                shotRepository.updateSequence(item.getId(), sequence);
+            }
+        }
+        return shotRepository.findById(inserted.getId()).orElse(inserted);
     }
 
     /**

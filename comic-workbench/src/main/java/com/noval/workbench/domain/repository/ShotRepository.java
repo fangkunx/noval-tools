@@ -16,6 +16,7 @@ public interface ShotRepository {
     int countByNovelId(Long novelId);
     Optional<Shot> findById(Long id);
     Shot save(Shot shot);
+    void updateSequence(Long shotId, int sequence);
     void deleteById(Long id);
     void deleteByNovelId(Long novelId);
 
